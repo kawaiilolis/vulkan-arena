@@ -1,4 +1,4 @@
-# no-brain
+# vulkan-arena
 
 Trò chơi 2D top-down viết thẳng bằng **Vulkan** (C++20 + CMake), không dùng game engine. Điều khiển nhân vật chiến đấu với 4 kẻ địch có "não" là một mạng neural nhỏ (MLP) chạy trên compute shader của GPU, giữa đàn particle hàng nghìn phần tử và sàn nhà đổ bóng ray-traced.
 

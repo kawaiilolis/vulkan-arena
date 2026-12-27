@@ -1,4 +1,4 @@
-# no-brain — Nhật ký phát triển & tài liệu chi tiết
+# vulkan-arena — Nhật ký phát triển & tài liệu chi tiết
 
 > Tài liệu chi tiết đầy đủ của project: hướng dẫn sử dụng chi tiết, nhật ký 18 bước + 22 mở rộng,
 > thông số kỹ thuật, hiệu năng, lỗi thường gặp và các mốc phát triển.
