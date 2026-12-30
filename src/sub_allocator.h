@@ -16,6 +16,7 @@
 
 #include <vulkan/vulkan.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <iostream>
@@ -44,9 +45,11 @@ class SubAllocator {
 public:
     // Try to init with a 256 MiB block; on failure retry at 128 MiB.
     // Returns true when at least the block size has been decided (blocks are
-    // created lazily on first allocate()).
-    bool init(VkDevice device) {
+    // created lazily on first allocate()). physicalDevice is stored for
+    // createBlock(), which queries memory types to pick a device-local type.
+    bool init(VkDevice device, VkPhysicalDevice physicalDevice) {
         device_ = device;
+        physicalDevice_ = physicalDevice;
         blockSize_ = 256ull * 1024 * 1024;  // 256 MiB
         blockSizeFallback_ = 128ull * 1024 * 1024;
         totalAllocated_ = 0;
@@ -98,11 +101,30 @@ public:
     }
 
     // Return a range to the free-list (caller must have called vkDestroyBuffer).
+    // The list is kept sorted and coalesced: touching or overlapping ranges are
+    // merged, so tryFit()'s linear scan stays cheap even after many free()s.
     void free(VkDeviceSize offset, VkDeviceSize size, uint32_t blockIndex) {
         if (blockIndex >= blocks_.size()) return;
-        blocks_[blockIndex].freeRanges.emplace_back(offset, size);
+        auto& ranges = blocks_[blockIndex].freeRanges;
+        ranges.emplace_back(offset, size);
         totalFreed_ += size;
         ++freeCount_;
+
+        std::sort(ranges.begin(), ranges.end());
+        std::vector<std::pair<VkDeviceSize, VkDeviceSize>> merged;
+        merged.reserve(ranges.size());
+        for (const auto& range : ranges) {
+            if (!merged.empty()) {
+                auto& last = merged.back();
+                const VkDeviceSize lastEnd = last.first + last.second;
+                if (range.first <= lastEnd) {  // touching or overlapping: merge
+                    last.second = std::max(lastEnd, range.first + range.second) - last.first;
+                    continue;
+                }
+            }
+            merged.push_back(range);
+        }
+        ranges.swap(merged);
     }
 
     // ---- stats ----
@@ -171,7 +193,8 @@ private:
     bool createBlock(uint32_t memoryTypeBits, VkDeviceSize size) {
         // Find a DEVICE_LOCAL memory type that satisfies memoryTypeBits.
         VkPhysicalDeviceMemoryProperties memProps{};
-        // We need the physical device; cache it on first call.
+        // init() stores the physical device; createBlock() needs it to query
+        // memory types.
         if (physicalDevice_ == VK_NULL_HANDLE) return false;
         vkGetPhysicalDeviceMemoryProperties(physicalDevice_, &memProps);
 
@@ -215,15 +238,7 @@ private:
         return buf;
     }
 
-    // Set by init() via setPhysicalDevice().
-    friend void setPhysicalDevice(SubAllocator& alloc, VkPhysicalDevice pd);
-
-    VkPhysicalDevice physicalDevice_ = VK_NULL_HANDLE;
+    VkPhysicalDevice physicalDevice_ = VK_NULL_HANDLE;  // set by init()
 };
-
-// Helper to inject the physical device (needed by createBlock to query memory types).
-inline void setPhysicalDevice(SubAllocator& alloc, VkPhysicalDevice pd) {
-    alloc.physicalDevice_ = pd;
-}
 
 }  // namespace step13

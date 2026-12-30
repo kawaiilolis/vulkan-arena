@@ -39,6 +39,10 @@ static bool near(float a, float b, float eps = 1e-5f) {
 }
 
 int main() {
+    // game.cpp gates its log lines on g_verbose; the log-contract checks in this
+    // suite assert those lines, so run with verbose logging enabled.
+    g_verbose = true;
+
     const ViewBounds vb{1.78f, 1.0f};
 
     // ---- A. Bullet pool / fire / update -------------------------------------

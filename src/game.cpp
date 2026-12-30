@@ -7,6 +7,9 @@
 #include <iostream>
 #include <sstream>
 
+// Defined here (not main.cpp) so the logic tests link without main.cpp.
+bool g_verbose = false;
+
 namespace game {
 
 const char* enemyStateName(EnemyState state) {
@@ -254,12 +257,14 @@ bool tryFireBullet(Bullet bullets[], uint32_t count, const Entity& player, float
             bullets[i].vel = {player.lastInputDir.x * speed, player.lastInputDir.y * speed};
             bullets[i].life = life;
             bullets[i].active = true;
-            std::ostringstream line;
-            line << std::fixed << std::setprecision(2)
-                 << "[Bullet] fired slot " << i << ": pos=(" << bullets[i].pos.x << ", "
-                 << bullets[i].pos.y << ") vel=(" << bullets[i].vel.x << ", "
-                 << bullets[i].vel.y << ") life=" << bullets[i].life << "s";
-            std::cout << line.str() << "\n";
+            if (g_verbose) {
+                std::ostringstream line;
+                line << std::fixed << std::setprecision(2)
+                     << "[Bullet] fired slot " << i << ": pos=(" << bullets[i].pos.x << ", "
+                     << bullets[i].pos.y << ") vel=(" << bullets[i].vel.x << ", "
+                     << bullets[i].vel.y << ") life=" << bullets[i].life << "s";
+                std::cout << line.str() << "\n";
+            }
             return true;
         }
     }
@@ -283,8 +288,10 @@ uint32_t processBulletCollisions(Bullet bullets[], uint32_t bulletCount, Entity 
                 enemy.hp -= 1;
                 b.active = false;
                 despawned++;
-                std::cout << "[Bullet] hit enemy[" << e << "] -> HP " << enemy.hp << "/"
-                          << enemy.maxHp << "\n";
+                if (g_verbose) {
+                    std::cout << "[Bullet] hit enemy[" << e << "] -> HP " << enemy.hp << "/"
+                              << enemy.maxHp << "\n";
+                }
                 break; // bullet can only hit one enemy
             }
         }
@@ -323,11 +330,13 @@ void processEnemyPlayerDamage(Entity& player, Entity enemies[], uint32_t enemyCo
         player.hp = std::max(0, player.hp - 1);
         player.invulnTimer = invulnTime;  // configurable via --invuln-time
         hitThisFrame = true;
-        std::ostringstream line;
-        line << std::fixed << std::setprecision(2)
-             << "[Combat] player hit by enemy[" << e << "] -> HP " << player.hp << "/"
-             << player.maxHp << ", invuln=" << invulnTime << "s (overlap edge)";
-        std::cout << line.str() << "\n";
+        if (g_verbose) {
+            std::ostringstream line;
+            line << std::fixed << std::setprecision(2)
+                 << "[Combat] player hit by enemy[" << e << "] -> HP " << player.hp << "/"
+                 << player.maxHp << ", invuln=" << invulnTime << "s (overlap edge)";
+            std::cout << line.str() << "\n";
+        }
     }
 }
 
@@ -355,12 +364,14 @@ void updateEnemyRespawn(Entity enemies[], uint32_t enemyCount, float dt, float r
                 enemy.scale = enemy.baseScale;
                 enemy.vel = {0.0f, 0.0f};
                 enemy.collidingWithPlayer = false;
-                std::ostringstream line;
-                line << std::fixed << std::setprecision(2)
-                     << "[Enemy] enemy[" << e << "] respawned at home ("
-                     << enemy.pos.x << ", " << enemy.pos.y << ") with HP " << enemy.hp
-                     << "/" << enemy.maxHp;
-                std::cout << line.str() << "\n";
+                if (g_verbose) {
+                    std::ostringstream line;
+                    line << std::fixed << std::setprecision(2)
+                         << "[Enemy] enemy[" << e << "] respawned at home ("
+                         << enemy.pos.x << ", " << enemy.pos.y << ") with HP " << enemy.hp
+                         << "/" << enemy.maxHp;
+                    std::cout << line.str() << "\n";
+                }
             }
         } else if (enemy.hp <= 0 && enemy.state != EnemyState::Dead) {
             // Just died: hide the sprite and start the single respawn timer.
@@ -369,10 +380,12 @@ void updateEnemyRespawn(Entity enemies[], uint32_t enemyCount, float dt, float r
             enemy.scale = 0.0f;  // CPU sprite hidden; write_tlas_instances.comp parks it far away
             enemy.vel = {0.0f, 0.0f};
             enemy.collidingWithPlayer = false;
-            std::ostringstream line;
-            line << std::fixed << std::setprecision(1)
-                 << "[Enemy] enemy[" << e << "] dead -> respawn in " << respawnTime << "s";
-            std::cout << line.str() << "\n";
+            if (g_verbose) {
+                std::ostringstream line;
+                line << std::fixed << std::setprecision(1)
+                     << "[Enemy] enemy[" << e << "] dead -> respawn in " << respawnTime << "s";
+                std::cout << line.str() << "\n";
+            }
         }
     }
 }
@@ -394,7 +407,7 @@ Entity makeBulletEntity(const Bullet& bullet) {
     e.kind = EntityKind::Object;
     e.pos = bullet.pos;
     e.vel = bullet.vel;
-    e.baseScale = bullet.baseScale;  // AABB half-size used by processBulletCollisions
+    e.baseScale = bullet.baseScale;  // AABB edge length used by processBulletCollisions
     e.scale = 0.12f;                 // visual scale used by bulletModelMatrix()
     return e;
 }

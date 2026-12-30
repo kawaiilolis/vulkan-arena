@@ -1189,8 +1189,7 @@ private:
 
         // Step 13a: init sub-allocator (device-local blocks only)
         g_subAlloc = new step13::SubAllocator();
-        g_subAlloc->init(device_);
-        step13::setPhysicalDevice(*g_subAlloc, physicalDevice_);
+        g_subAlloc->init(device_, physicalDevice_);
 
         // Step 13a: probe VK_EXT_memory_budget
         g_memBudgetAvailable = deviceExtensionSupported(
@@ -1262,7 +1261,9 @@ private:
             if (!found) {
                 std::cerr << "\nWARNING: VK_LAYER_KHRONOS_validation was not found.\n"
                              "         Validation is disabled for this run.\n"
-                             "         MSYS2: set VK_LAYER_PATH to ucrt64/bin in your MSYS2 install\n"
+                             "         MSYS2: launch via run.bat (it sets VK_LAYER_PATH to\n"
+                             "         ucrt64/bin), or install the layer package:\n"
+                             "           pacman -S mingw-w64-ucrt-x86_64-vulkan-validation-layers\n"
                              "         Vulkan SDK: run from a Vulkan SDK environment.\n";
                 useValidationLayers_ = false;
             }
@@ -3909,35 +3910,37 @@ private:
 
             if (frameNumber >= nextStageLogFrame_) {
                 nextStageLogFrame_ = frameNumber + kStageLogInterval;
-                const double elapsedWall = glfwGetTime() - loopStartTime_;
-                const double fps = elapsedWall > 1e-6
-                                       ? static_cast<double>(framesSubmitted_) / elapsedWall
-                                       : 0.0;
-                // fragment_rt and mesh_rt both measure the render pass span (two stages
-                // executing in parallel), so the GPU total counts that pass once.
-                double gpuTotalMs = 0.0;
-                for (uint32_t stage = 0; stage < kStageFragment; ++stage) {
-                    gpuTotalMs += ms[stage];
+                if (g_verbose) {
+                    const double elapsedWall = glfwGetTime() - loopStartTime_;
+                    const double fps = elapsedWall > 1e-6
+                                           ? static_cast<double>(framesSubmitted_) / elapsedWall
+                                           : 0.0;
+                    // fragment_rt and mesh_rt both measure the render pass span (two stages
+                    // executing in parallel), so the GPU total counts that pass once.
+                    double gpuTotalMs = 0.0;
+                    for (uint32_t stage = 0; stage < kStageFragment; ++stage) {
+                        gpuTotalMs += ms[stage];
+                    }
+                    gpuTotalMs += std::max(ms[kStageFragment], ms[kStageMesh]);
+                    std::cout << "[Step 9] frame " << frameNumber << ": "
+                              << stageName(kStageParticleCompute) << "=" << std::fixed
+                              << std::setprecision(3) << ms[kStageParticleCompute] << " ms, "
+                              << stageName(kStageEntityUpdate) << "=" << ms[kStageEntityUpdate]
+                              << " ms, " << stageName(kStageEntityCull) << "="
+                              << ms[kStageEntityCull] << " ms, " << stageName(kStageWriteTlas)
+                              << "=" << ms[kStageWriteTlas] << " ms, "
+                              << stageName(kStageTlasBuild) << "=" << ms[kStageTlasBuild]
+                              << " ms, " << stageName(kStageFragment) << "=" << ms[kStageFragment]
+                              << " ms, " << stageName(kStageMesh) << "=" << ms[kStageMesh]
+                              << " ms | GPU total=" << gpuTotalMs << " ms (GPU) | visible="
+                              << visibleCount << "/" << entityCount_
+                              << ", TLAS=" << totalTlasInstanceCount_ << " instances ("
+                              << kRtEntityInstanceCount << " gameplay + " << entityCount_
+                              << " decorative), rt=" << rtSamples_ << " shadow ray(s)/pixel"
+                              << (reflections_ ? " + floor reflections" : "")
+                              << ", FPS=" << std::setprecision(1) << fps
+                              << std::defaultfloat << std::setprecision(6) << "\n";
                 }
-                gpuTotalMs += std::max(ms[kStageFragment], ms[kStageMesh]);
-                std::cout << "[Step 9] frame " << frameNumber << ": "
-                          << stageName(kStageParticleCompute) << "=" << std::fixed
-                          << std::setprecision(3) << ms[kStageParticleCompute] << " ms, "
-                          << stageName(kStageEntityUpdate) << "=" << ms[kStageEntityUpdate]
-                          << " ms, " << stageName(kStageEntityCull) << "="
-                          << ms[kStageEntityCull] << " ms, " << stageName(kStageWriteTlas)
-                          << "=" << ms[kStageWriteTlas] << " ms, "
-                          << stageName(kStageTlasBuild) << "=" << ms[kStageTlasBuild]
-                          << " ms, " << stageName(kStageFragment) << "=" << ms[kStageFragment]
-                          << " ms, " << stageName(kStageMesh) << "=" << ms[kStageMesh]
-                          << " ms | GPU total=" << gpuTotalMs << " ms (GPU) | visible="
-                          << visibleCount << "/" << entityCount_
-                          << ", TLAS=" << totalTlasInstanceCount_ << " instances ("
-                          << kRtEntityInstanceCount << " gameplay + " << entityCount_
-                          << " decorative), rt=" << rtSamples_ << " shadow ray(s)/pixel"
-                          << (reflections_ ? " + floor reflections" : "")
-                          << ", FPS=" << std::setprecision(1) << fps
-                          << std::defaultfloat << std::setprecision(6) << "\n";
             }
         }
         slotFrameNumber_[slot] = 0;
@@ -4195,27 +4198,29 @@ private:
                 ++mlpStateChanges_;
             }
 
-            std::ostringstream line;
-            line << std::fixed << std::setprecision(2) << "[MLP] t=" << decision.simTime
-                 << "s enemy[" << (1 + e) << "]: ";
-            if (fallback) {
-                line << "FSM-fallback action=" << enemyStateName(next) << " (mlp argmax="
-                     << enemyStateName(decision.mlpAction) << ")";
-            } else {
-                line << "MLP action=" << enemyStateName(next);
+            if (g_verbose) {
+                std::ostringstream line;
+                line << std::fixed << std::setprecision(2) << "[MLP] t=" << decision.simTime
+                     << "s enemy[" << (1 + e) << "]: ";
+                if (fallback) {
+                    line << "FSM-fallback action=" << enemyStateName(next) << " (mlp argmax="
+                         << enemyStateName(decision.mlpAction) << ")";
+                } else {
+                    line << "MLP action=" << enemyStateName(next);
+                }
+                line << " p=[Idle=" << std::setprecision(3) << decision.prob.r
+                     << " Patrol=" << decision.prob.g << " Chase=" << decision.prob.b
+                     << " Attack=" << decision.prob.a << "] conf=" << decision.confidence
+                     << " | FSM ref=" << enemyStateName(decision.fsmSuggestion)
+                     << (decision.mlpAction == decision.fsmSuggestion ? " (agree)" : " (differ)")
+                     << std::setprecision(2) << " dist=" << decision.dist
+                     << " stateTimeNorm=" << decision.stateTimeNorm << " | state "
+                     << enemyStateName(previous) << " -> " << enemyStateName(enemy.state);
+                if (stale) {
+                    line << " (stale snapshot)";
+                }
+                std::cout << line.str() << "\n";
             }
-            line << " p=[Idle=" << std::setprecision(3) << decision.prob.r
-                 << " Patrol=" << decision.prob.g << " Chase=" << decision.prob.b
-                 << " Attack=" << decision.prob.a << "] conf=" << decision.confidence
-                 << " | FSM ref=" << enemyStateName(decision.fsmSuggestion)
-                 << (decision.mlpAction == decision.fsmSuggestion ? " (agree)" : " (differ)")
-                 << std::setprecision(2) << " dist=" << decision.dist
-                 << " stateTimeNorm=" << decision.stateTimeNorm << " | state "
-                 << enemyStateName(previous) << " -> " << enemyStateName(enemy.state);
-            if (stale) {
-                line << " (stale snapshot)";
-            }
-            std::cout << line.str() << "\n";
         }
     }
 
@@ -5002,26 +5007,28 @@ private:
 
         if (cpuWindowFrames_ >= kStageLogInterval) {
             const double now = glfwGetTime();
-            const double windowSeconds = std::max(cpuWindowStartTime_ > 0.0
-                                                      ? now - cpuWindowStartTime_
-                                                      : 0.0,
-                                                  1e-6);
-            const double frames = static_cast<double>(cpuWindowFrames_);
-            auto avg = [&](uint32_t phase) {
-                return cpuWindowSumMs_[phase] / frames;
-            };
-            std::cout << "[Step 11 CPU] frame " << framesSubmitted_
-                      << ": CPU frame=" << std::fixed << std::setprecision(3)
-                      << avg(kCpuPhaseFrame) << " ms (setup=" << avg(kCpuPhaseSetup)
-                      << ", fence_wait=" << avg(kCpuPhaseFenceWait)
-                      << ", acquire=" << avg(kCpuPhaseAcquire)
-                      << ", record=" << avg(kCpuPhaseRecord)
-                      << " [workers avg=" << (cpuWorkerWindowSumMs_ / frames)
-                      << "], submit=" << avg(kCpuPhaseSubmit)
-                      << ", present=" << avg(kCpuPhasePresent) << "), window "
-                      << std::setprecision(1) << (frames / windowSeconds)
-                      << " FPS (wall)\n"
-                      << std::defaultfloat << std::setprecision(6);
+            if (g_verbose) {
+                const double windowSeconds = std::max(cpuWindowStartTime_ > 0.0
+                                                          ? now - cpuWindowStartTime_
+                                                          : 0.0,
+                                                      1e-6);
+                const double frames = static_cast<double>(cpuWindowFrames_);
+                auto avg = [&](uint32_t phase) {
+                    return cpuWindowSumMs_[phase] / frames;
+                };
+                std::cout << "[Step 11 CPU] frame " << framesSubmitted_
+                          << ": CPU frame=" << std::fixed << std::setprecision(3)
+                          << avg(kCpuPhaseFrame) << " ms (setup=" << avg(kCpuPhaseSetup)
+                          << ", fence_wait=" << avg(kCpuPhaseFenceWait)
+                          << ", acquire=" << avg(kCpuPhaseAcquire)
+                          << ", record=" << avg(kCpuPhaseRecord)
+                          << " [workers avg=" << (cpuWorkerWindowSumMs_ / frames)
+                          << "], submit=" << avg(kCpuPhaseSubmit)
+                          << ", present=" << avg(kCpuPhasePresent) << "), window "
+                          << std::setprecision(1) << (frames / windowSeconds)
+                          << " FPS (wall)\n"
+                          << std::defaultfloat << std::setprecision(6);
+            }
             cpuWindowSumMs_.fill(0.0);
             cpuWorkerWindowSumMs_ = 0.0;
             cpuWindowFrames_ = 0;
@@ -5324,7 +5331,7 @@ private:
                     const EnemyState previous = entity.state;
                     updateEnemy(entity, player.pos, bounds, dt);
 
-                    if (entity.state != previous) {
+                    if (g_verbose && entity.state != previous) {
                         std::cout << "[FSM] enemy[" << i << "]: "
                                   << enemyStateName(previous) << " -> "
                                   << enemyStateName(entity.state)
@@ -6673,8 +6680,9 @@ private:
             recordCpuProfileFrame(elapsedMs(frameStart));
             ++renderedFrames;
 
-            // Step 13a: periodic memory budget logging (every kMemoryBudgetLogInterval frames)
-            if (g_memBudgetAvailable && g_subAlloc &&
+            // Step 13a: periodic memory budget logging (every kMemoryBudgetLogInterval
+            // frames, only with --verbose; the final budget dump at shutdown still prints)
+            if (g_verbose && g_memBudgetAvailable && g_subAlloc &&
                 renderedFrames % kMemoryBudgetLogInterval == 0) {
                 logMemoryBudgetStatic(physicalDevice_);
             }
@@ -7594,6 +7602,7 @@ int main(int argc, char** argv) {
     int playerHp = 3;              // --player-hp
     int enemyHp = 3;               // --enemy-hp
     bool noAudio = false;          // --no-audio
+    bool verbose = false;          // --verbose
     float invulnTime = 1.0f;       // --invuln-time
     float respawnTime = 3.0f;      // --respawn-time
     float fireCooldown = 0.25f;    // --fire-cooldown
@@ -7627,6 +7636,8 @@ int main(int argc, char** argv) {
             noVsync = true;
         } else if (argument == "--no-audio") {
             noAudio = true;
+        } else if (argument == "--verbose") {
+            verbose = true;
         } else if (argument == "--tlas-rebuild") {
             tlasRebuild = true;
         } else if (argument == "--reflections") {
@@ -7764,7 +7775,7 @@ int main(int argc, char** argv) {
             particleCount = value;
         } else if (argument == "--help" || argument == "-h") {
             std::cout << "Usage: vulkan_and_game [--frames N] [--fsm] [--legacy-particles] "
-                         "[--no-vsync] [--tlas-rebuild] [--descriptor-buffer]\n"
+                         "[--no-vsync] [--verbose] [--tlas-rebuild] [--descriptor-buffer]\n"
                          "       [--rt-samples N] [--reflections] [--reflection-decimation N] [--entity-count K] "
                          "[--particle-count P] [--rt-entity-lod K] [--rt-lod-threshold F] [--rt-decimation N]\n"
                          "       [--player-hp N] [--enemy-hp N] [--invuln-time S] [--respawn-time S] "
@@ -7773,6 +7784,8 @@ int main(int argc, char** argv) {
                          "  --fsm                disable the GPU MLP policy and use the pure C++ FSM only\n"
                          "  --legacy-particles   use the old particle.vert instanced quad draw instead of\n"
                          "                       the VK_EXT_mesh_shader task+mesh particle pipeline\n"
+                         "  --verbose            print per-event logs: MLP/FSM decisions, combat,\n"
+                         "                       bullet/respawn lines, per-frame stage stats\n"
                          "  --no-vsync           disable vsync (use MAILBOX or IMMEDIATE present mode)\n"
                          "  --tlas-rebuild       force TLAS full rebuild every frame (instead of UPDATE mode)\n"
                          "  --descriptor-buffer  (experimental) use VK_EXT_descriptor_buffer for UBO+TLAS\n"
@@ -7811,6 +7824,8 @@ int main(int argc, char** argv) {
 
     // Step 18: honour --no-audio before the audio engine is created.
     g_no_audio = noAudio;
+    // Verbose event logging: game.cpp and the periodic stats honour --verbose.
+    g_verbose = verbose;
 
     try {
         VulkanApp app(maxFrames, mlpEnabled, forceLegacyParticles, noVsync, tlasRebuild,

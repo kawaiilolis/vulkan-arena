@@ -4,6 +4,11 @@
 
 #include <cstdint>
 
+// Verbose event logging. Set from the --verbose command-line flag in main.cpp;
+// game.cpp gates its per-event log lines ([Bullet]/[Combat]/[Enemy]) on it, and
+// the pure-logic tests turn it on. Default false = quiet gameplay logging.
+extern bool g_verbose;
+
 namespace game {
 
 struct Vec2 {
@@ -47,7 +52,7 @@ struct Bullet {
     Vec2 vel{0.0f, 0.0f};
     float life = 0.0f;      // remaining lifetime
     bool active = false;    // true if this bullet slot is in use
-    float baseScale = 0.15f; // AABB half-size for collision
+    float baseScale = 0.15f; // AABB edge length (makeAABB halves it)
 };
 
 // Visible half-size of the gameplay plane, supplied by the camera/window layer.
