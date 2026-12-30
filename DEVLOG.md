@@ -1,6 +1,6 @@
 # vulkan-arena — Nhật ký phát triển & tài liệu chi tiết
 
-> Tài liệu chi tiết đầy đủ của project: hướng dẫn sử dụng chi tiết, nhật ký 18 bước + 22 mở rộng,
+> Tài liệu chi tiết đầy đủ của project: hướng dẫn sử dụng chi tiết, nhật ký 10 bước + 22 mở rộng,
 > thông số kỹ thuật, hiệu năng, lỗi thường gặp và các mốc phát triển.
 > README tóm tắt: [README.md](README.md). Project được phát triển và kiểm chứng trên Windows 11 + AMD RX 7600.
 
@@ -67,11 +67,11 @@ Visual Studio 2022 và Vulkan SDK; project vẫn là CMake chuẩn nên mở đ�
   - [Mở rộng 13 — Step 10: TLAS incremental update + Timeline semaphore + Pipeline cache + Memory allocator + --no-vsync](#mở-rộng-13--step-10-tlas-incremental-update--timeline-semaphore--pipeline-cache--memory-allocator----no-vsync)
   - [Mở rộng 14 — Step 11: Probe-first + RT soft shadows/reflections + scale flag + profiling CPU/GPU](#mở-rộng-14--step-11-probe-first--rt-soft-shadowsreflections--scale-flag--profiling-cpugpu)
   - [Mở rộng 15 — Step 12: RT LOD / decimation cho mass entities (GPU-driven decorative)](#mở-rộng-15--step-12-rt-lod--decimation-cho-mass-entities-gpu-driven-decorative)
-  - [Mở rộng 16 - Step 13a: Memory Budget + Sub-allocator](#mở-rộng-16---step-13a-memory-budget--sub-allocator)
-  - [Mở rộng 17 - Step 13b (partial): Worker Balance Detection + Descriptor Buffer Extension Probe](#mở-rộng-17---step-13b-partial-worker-balance-detection--descriptor-buffer-extension-probe)
-  - [Mở rộng 18 - Step 14: Dynamic Rendering + Synchronization2](#mở-rộng-18---step-14-dynamic-rendering--synchronization2)
-  - [Mở rộng 19 - Step 15: Reflection Decimation (Floor RT Reflections)](#mở-rộng-19---step-15-reflection-decimation-floor-rt-reflections)
-  - [Mở rộng 20 - Step 16: Gameplay loop + HP + win/lose + bullet system](#mở-rộng-20---step-16-gameplay-loop--hp--winlose--bullet-system)
+  - [Mở rộng 16 — Step 13a: Memory Budget + Sub-allocator](#mở-rộng-16--step-13a-memory-budget--sub-allocator)
+  - [Mở rộng 17 — Step 13b (partial): Worker Balance Detection + Descriptor Buffer Extension Probe](#mở-rộng-17--step-13b-partial-worker-balance-detection--descriptor-buffer-extension-probe)
+  - [Mở rộng 18 — Step 14: Dynamic Rendering + Synchronization2](#mở-rộng-18--step-14-dynamic-rendering--synchronization2)
+  - [Mở rộng 19 — Step 15: Reflection Decimation (Floor RT Reflections)](#mở-rộng-19--step-15-reflection-decimation-floor-rt-reflections)
+  - [Mở rộng 20 — Step 16: Gameplay loop + HP + win/lose + bullet system](#mở-rộng-20--step-16-gameplay-loop--hp--winlose--bullet-system)
   - [Mở rộng 21 — Step 17: UI text bằng bitmap font atlas](#mở-rộng-21--step-17-ui-text-bằng-bitmap-font-atlas)
   - [Mở rộng 22 — Step 18: âm thanh bằng miniaudio](#mở-rộng-22--step-18-âm-thanh-bằng-miniaudio)
 - [Ghi chú khi chuyển sang Visual Studio 2022](#ghi-chú-khi-chuyển-sang-visual-studio-2022)
@@ -82,6 +82,8 @@ Visual Studio 2022 và Vulkan SDK; project vẫn là CMake chuẩn nên mở đ�
 
 ### Trạng thái đã kiểm chứng trên máy này
 
+> Cập nhật theo code hiện tại (sau commit `065662d` và các sửa tài liệu kèm theo); các bảng kiểm chứng trong từng bước của nhật ký là số liệu lịch sử tại thời điểm làm.
+
 | Hạng mục | Kết quả |
 |---|---|
 | GPU | AMD Radeon RX 7600, `PHYSICAL_DEVICE_TYPE_DISCRETE_GPU` |
@@ -89,18 +91,18 @@ Visual Studio 2022 và Vulkan SDK; project vẫn là CMake chuẩn nên mở đ�
 | Vulkan runtime | loader 1.4.363, device API 1.4.367 |
 | Validation layer | `VK_LAYER_KHRONOS_validation` 1.4.370 (MSYS2) |
 | Build | CMake 4.5.2 + Ninja + GCC 16.2.0, không warning |
-| Chạy thử | 120 frame + resize cửa sổ (mesh + legacy) + `--fsm` + `--legacy-particles` + `--no-vsync` + `--tlas-rebuild` + test phím/MLP + visual test 3000 frame + Step 9 GPU-driven entities/GPU-written TLAS + Step 10 TLAS update + timeline semaphore + pipeline cache + memory allocator + Step 11 RT soft shadows/reflections + scale flags + profiling + Step 12 RT LOD/decimation + Step 13a memory budget/sub-allocator + Step 13b worker imbalance detection/descriptor buffer extension + Step 14 dynamic rendering/synchronization2 + Step 15 reflection decimation + Step 16 gameplay/HP/bullets, không có thông báo validation nào |
+| Chạy thử (2026-12-30) | `build.bat` + `game_logic_test` 82/82 + 120 frame mặc định và `--verbose` + 60 frame có audio + 30 frame tổ hợp `--fsm --legacy-particles --reflections --rt-samples 8 --reflection-decimation 4 --descriptor-buffer --verbose ...`: exit 0, không có thông báo validation nào; các lần test resize/visual/Step 9–16 trước đây được ghi lại trong từng mục của nhật ký |
 | Nội dung | 6 sprite (1 player + 4 enemy do MLP quyết định + 1 object), 4 texture riêng 512×512 RGBA (`player.png`, `enemy_idle.png`, `enemy_chase.png`, `obstacle.png`), alpha blend; nền sàn ray-traced đổ bóng + ánh sáng 2D |
-| Bindless | Descriptor indexing (`descriptorIndexing`, `runtimeDescriptorArray`, `shaderSampledImageArrayNonUniformIndexing`, `descriptorBindingPartiallyBound`), `sampler2D textures[]` 8 slot (bind 4), `VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT` |
-| Camera | 1 `CameraUBO` (`view * projection` 64 byte + `vec4 light` 16 byte = **80 byte**) cập nhật 1 lần/frame, dùng chung cho mọi sprite + particle + background; đèn elip quay quanh trong mặt phẳng chơi |
+| Bindless | Descriptor indexing (`descriptorIndexing`, `runtimeDescriptorArray`, `shaderSampledImageArrayNonUniformIndexing`, `descriptorBindingPartiallyBound`), `sampler2D textures[]` 8 slot (đang bind 5: player, enemy_idle, enemy_chase, obstacle, font_atlas; 3 slot để trống), `VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT` |
+| Camera | 1 `CameraUBO` 112 byte (`view * projection` 64 byte + `vec4 light` 16 byte + `vec4 rtParams` 16 byte + `vec4 reflParams` 16 byte) cập nhật 1 lần/frame, dùng chung cho mọi sprite + particle + background + entity; đèn elip quay quanh trong mặt phẳng chơi |
 | Ray tracing | `VK_KHR_ray_query` inline trong `sprite.frag` + `entity.frag` + `background.frag` (N ray/pixel, **Step 11**: `--rt-samples 1/2/4/8`, **Step 12**: RT LOD/decimation cho decorative entities), bật `VK_KHR_acceleration_structure` + `VK_KHR_ray_query` + `VK_KHR_deferred_host_operations` + `VK_KHR_buffer_device_address` + feature `accelerationStructure`, `rayQuery`, `bufferDeviceAddress`; BLAS = hộp mỏng đơn vị (12 tam giác, 2364 byte), 2 TLAS slot (mỗi frame-in-flight 1 cái, 6 + K instance), UPDATE mode; binding 3 = `VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR` (fragment) |
-| Model + tint + texture | Push constant 96 byte (`mat4 model` + `vec4 tint` + `int32_t textureIndex` + 12 byte padding) cho từng sprite, `vkCmdPushConstants` + `vkCmdDrawIndexed` mỗi entity |
-| AI / va chạm | 4 enemy Idle/Patrol/Chase/Attack; trạng thái do **MLP trên GPU** quyết định ở 10 Hz (fallback FSM C++), `--fsm` dùng FSM C++ thuần (`fsmNextState` trong `src/game.cpp`); AABB player–enemy, log `Hit` khi chồng lấn |
+| Model + tint + texture | Push constant 112 byte (`mat4 model` + `vec4 tint` + `int32_t textureIndex` + `int32_t uiFlags` + 8 byte padding + `vec4 uvRect`) cho từng sprite, `vkCmdPushConstants` + `vkCmdDrawIndexed` mỗi entity |
+| AI / va chạm | 4 enemy Idle/Patrol/Chase/Attack/Dead; trạng thái do **MLP trên GPU** quyết định ở 10 Hz (fallback FSM C++), `--fsm` dùng FSM C++ thuần (`fsmNextState` trong `src/game.cpp`); AABB player–enemy, enemy `Attack` chạm player gây damage edge-trigger (thay log `Hit` từ Step 16); log `[MLP]`/`[FSM]`/`[Combat]` chỉ in khi `--verbose` |
 | Enemy MLP | `mlp.comp` (GLSL 450): **8 → 24 → 16 → 4**, ReLU + softmax, **684 trọng số cố định** (2736 byte) trong SSBO (binding 0) + IO SSBO 4 × 64 byte (binding 1), descriptor set + pipeline riêng; 1 workgroup × 4 invocation = 4 enemy/dispatch, chạy **~10 Hz** (không phải mỗi frame), fence async + staging readback; argmax → state, FSM C++ làm tham chiếu + fallback |
 | Compute particles | Compute pipeline riêng (`particle.comp`, 256 invocation/workgroup, 64 workgroup/frame), SSBO 16384 × 32 byte = 512 KiB (`HOST_VISIBLE \| DEVICE_LOCAL`), binding 2 (vertex + compute + mesh), barrier `COMPUTE → MESH_SHADER_EXT` (legacy: `VERTEX`), push constant compute 96 byte |
 | Vẽ particle | **`VK_EXT_mesh_shader`** (mặc định): `particle.task` (1 task workgroup, `EmitMeshTasksEXT(256,1,1)` + task payload) → `particle.mesh` (256 workgroup × 64 invocation, mỗi invocation 1 particle → 4 đỉnh + 2 tam giác, `SetMeshOutputsEXT`, đọc SSBO binding 2) → `particle.frag` (additive blend giữ nguyên), vẽ bằng `vkCmdDrawMeshTasksEXT(1, 1, 1)`, không vertex buffer; **legacy fallback** (`--legacy-particles` hoặc GPU thiếu extension): `particle.vert` + `particle.frag`, 1 instanced draw `vkCmdDraw(4, 16384)` |
 | Mesh shader | Probe lúc khởi động: `VK_EXT_mesh_shader` có trên RX 7600 (API 1.4.367), `taskShader = 1`, `meshShader = 1`, `multiviewMeshShader = 1`, `primitiveFragmentShadingRateMeshShader = 1`, `meshShaderQueries = 0`; giới hạn: task 1024 invocation, payload 16384 B, task shared 32768 B, mesh 256 invocation, max output 256 đỉnh / 256 primitive / 8192 layer, output memory 32768 B; `vkCmdDrawMeshTasksEXT` load qua `vkGetDeviceProcAddr`; task/mesh SPIR-V compile `--target-env=vulkan1.2` (SPIR-V 1.5, `OpExecutionMode LocalSize`) |
-| Ghi command buffer đa luồng | 2 worker thread persistent, mỗi worker 1 `VkCommandPool` riêng trên graphics family 0 + 2 secondary command buffer (1/frame-in-flight); worker 0 record RT background + entities[0..2], worker 1 record entities[3..5] + particle task/mesh draw; main thread record primary (compute particle + MLP + TLAS) song song; primary dùng `VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS` + `vkCmdExecuteCommands`, 1 `vkQueueSubmit`/frame; join worker trước khi destroy pool lúc cleanup, resize an toàn |
+| Ghi command buffer đa luồng | 2 worker thread persistent, mỗi worker 1 `VkCommandPool` riêng trên graphics family 0 + 2 secondary command buffer (1/frame-in-flight, tổng 4 worker secondary); worker 0 record RT background + entities[0..2], worker 1 record entities[3..5] + particle task/mesh draw + bullet draw (sau particle); main thread record primary (compute particle + MLP + TLAS) song song và 2 UI text secondary (1/frame-in-flight, record sau worker); primary dùng `VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS` + `vkCmdExecuteCommands`, 1 `vkQueueSubmit`/frame; join worker trước khi destroy pool lúc cleanup, resize an toàn |
 | Hiệu năng | Compute dispatch particle ~0.003–0.004 ms/frame (GPU timestamp), MLP inference ~0.010 ms/batch 4 enemy (10 batch/s), 1280×720 ~120–121 FPS kể cả ray query + mesh shader + ghi đa luồng (120 frame: 0.990 s = 121.2 FPS; A/B 600 frame: mesh 5.002 s = 120.0 FPS vs legacy 4.996 s = 120.1 FPS; 3000 frame visual test: particle avg 0.004 ms, MLP avg 0.0094 ms, 25.078 s = 119.6 FPS); cửa sổ ghi song song trung bình ~0.33 ms/frame (gồm cả phần main thread record compute + TLAS) |
 | Điều khiển | `WASD` / phím mũi tên di chuyển player, `Space` bắn đạn, `Esc` thoát; tốc độ tính theo `dt` (giây) |
 | UI text | Step 17 (Mở rộng 21): HUD bằng bitmap font atlas (`textures/font_atlas.png`, bindless slot 4, push constant 112 byte) — `HP`, `TIME`, `YOU WIN` / `YOU LOSE`, dòng gợi ý phím |
@@ -222,10 +224,11 @@ Player dùng `player.png` (badge "V VULKAN" nhiều màu), object xoay dùng `ob
 
 Đi lại gần enemy để thấy `Patrol → Chase → Attack`, chạy ra xa quá `detectRadius` để thấy nó
 quay về `Patrol`. Mặc định (Mở rộng 10), quyết định trạng thái do **MLP trên compute shader**
-đưa ra ~10 lần/giây: console in `[MLP] t=...s enemy[i]: MLP action=... p=[...] conf=... |
-FSM ref=... (agree) dist=... stateTimeNorm=... | state Old -> New` cho từng enemy mỗi batch,
-và tổng kết `MLP summary: ...` khi thoát. Chạy `--fsm` để dùng FSM C++ thuần (giống bước 4–6):
-khi đó log là `[FSM] enemy[i]: Old -> New (dist=...)`. Từ Step 16 (Mở rộng 20), va chạm có
+đưa ra ~10 lần/giây. Chạy kèm `--verbose` để in `[MLP] t=...s enemy[i]: MLP action=... p=[...] conf=... |
+FSM ref=... (agree) dist=... stateTimeNorm=... | state Old -> New` cho từng enemy mỗi batch;
+mặc định log sự kiện này tắt (vẫn in tổng kết `MLP summary: ...` khi thoát). Chạy `--fsm` để dùng
+FSM C++ thuần (giống bước 4–6); với `--fsm --verbose` log là `[FSM] enemy[i]: Old -> New (dist=...)`.
+Từ Step 16 (Mở rộng 20), va chạm có
 phản ứng thật thay cho log `Hit: player-enemy[i]` của bước 6: enemy đang `Attack` chạm player
 → mất HP (edge-trigger, mỗi lần chạm chỉ 1 HP) và bất tử `--invuln-time` giây (player nhấp nháy
 8 Hz); `Space` bắn đạn trừ HP enemy; enemy hết HP thì chết (`Dead`, ẩn sprite) rồi hồi sinh
@@ -234,9 +237,9 @@ sau `--respawn-time`; player hết HP → thua, sống đủ thời gian → th�
 Nền màn hình luôn có **16384 particle** (Mở rộng 8): 60% plasma xanh bị hút xoáy về phía
 player rồi "bị hấp thụ" để hồi sinh ở chỗ khác, 40% ember cam trôi tự do; khi enemy ở trạng
 thái `Attack`, sóng xung kích đẩy các particle gần đó bật ra ngoài. Particle không ảnh hưởng
-va chạm/FSM. Mỗi frame console in `[Particles] frame N: 16384 particles, 64x256 workgroups,
-compute dispatch = 0.004 ms (GPU)`; khi thoát in `Particle summary: ...` (avg/min/max dispatch
-+ FPS).
+va chạm/FSM. Khi thoát in `Particle summary: ...` (avg/min/max dispatch + FPS). Các log stage
+định kỳ (`[Step 9]`, `[Step 11 CPU]`, `[MemoryBudget]` mỗi 60 frame) và log sự kiện chỉ in khi
+chạy `--verbose`.
 
 Từ Mở rộng 11, particle được vẽ bằng **task + mesh shader** (`VK_EXT_mesh_shader`):
 `particle.task` phát 256 mesh workgroup, `particle.mesh` mở rộng 64 particle/workgroup
@@ -250,8 +253,10 @@ không có `taskShader` + `meshShader`, chương trình tự fallback legacy và
 Command buffer được ghi **đa luồng** (Mở rộng 11): 2 worker thread, mỗi worker có command
 pool riêng + secondary command buffer riêng, ghi song song với primary (compute + TLAS) rồi
 primary gom lại bằng `vkCmdExecuteCommands` trong cùng render pass; vẫn 1 `vkQueueSubmit`
-trên graphics queue. Khi thoát in `Recording summary: ...` (2 worker, 2 pool, 4 secondary,
-số lần record, cửa sổ ghi song song trung bình).
+trên graphics queue. Worker 1 vẽ thêm đạn (từ Step 16); UI text dùng 2 secondary command
+buffer ghi ở main thread sau worker (từ Step 17). Khi thoát in `Recording summary: ...`
+(2 worker, 2 pool, 4 worker secondary + 2 UI secondary, số lần record, cửa sổ ghi song song
+trung bình; thứ tự thực thi worker 0, worker 1, UI text cuối).
 
 Nền màn hình là một **sàn ray-traced** (Mở rộng 9): một đèn điểm màu cam chạy theo quỹ đạo
 elip quanh vùng chơi, tạo vùng sáng ấm trên sàn; mỗi sprite (player, 4 enemy, object) là một
@@ -285,6 +290,7 @@ cmake --build build
 | `--fsm` | — | MLP bật | Tắt MLP, dùng FSM C++ thuần cho quyết định của enemy |
 | `--legacy-particles` | — | task + mesh | Vẽ particle bằng `particle.vert` instanced thay vì mesh shader (A/B, fallback) |
 | `--no-vsync` | — | FIFO | Tắt vsync, dùng MAILBOX (ưu tiên) hoặc IMMEDIATE |
+| `--verbose` | — | tắt | In log từng sự kiện: quyết định MLP/FSM, combat, đạn, enemy chết/hồi sinh, stage stats CPU/GPU và `[MemoryBudget]` định kỳ; mặc định chỉ in log khởi động, cảnh báo một lần và tổng kết cuối |
 | `--tlas-rebuild` | — | UPDATE | Ép TLAS full rebuild mỗi frame để so sánh BUILD vs UPDATE |
 | `--rt-samples N` | 1 / 2 / 4 / 8 | 4 | Số tia bóng mỗi pixel RT (1 = baseline A/B) |
 | `--reflections` | — | tắt | Bật phản chiếu RT trên sàn `z = 0` |
@@ -311,7 +317,7 @@ cmake --build build
 ## Nhật ký phát triển
 
 Nhật ký dưới đây ghi lại từng bước phát triển theo đúng thứ tự thực hiện: 10 bước dựng nền, sau đó là
-các phần mở rộng (Mở rộng 1–20). Mỗi mục ghi lại thay đổi chính, mã nguồn/shader liên quan, bảng kiểm
+các phần mở rộng (Mở rộng 1–22). Mỗi mục ghi lại thay đổi chính, mã nguồn/shader liên quan, bảng kiểm
 chứng và số đo hiệu năng tại thời điểm làm.
 
 ### Bước 1 — Môi trường và `vulkaninfo`
@@ -1728,7 +1734,7 @@ mainLoop mỗi frame:
 
 #### Log và so sánh với FSM
 
-Mỗi batch (10 Hz) in 4 dòng `[MLP]`; mỗi lần đổi trạng thái thấy rõ `| state Old -> New`:
+Mỗi batch (10 Hz) in 4 dòng `[MLP]` khi chạy `--verbose`; mỗi lần đổi trạng thái thấy rõ `| state Old -> New`:
 
 ```
 [MLP] t=0.91s enemy[1]: MLP action=Patrol p=[Idle=0.375 Patrol=0.625 Chase=0.000 Attack=0.000] conf=0.625 | FSM ref=Patrol (agree) dist=1.25 stateTimeNorm=1.01 | state Idle -> Patrol
@@ -2535,21 +2541,21 @@ vec3 domeAmbientShade(...) {
 
 ---
 
-### Mở rộng 16 - Step 13a: Memory Budget + Sub-allocator
+### Mở rộng 16 — Step 13a: Memory Budget + Sub-allocator
 
 Bước này thêm **block sub-allocator** (header-only `src/sub_allocator.h`) và **VK_EXT_memory_budget** logging cho việc giám sát VRAM:
 
 #### 1. Block Sub-allocator (device-local only)
-- **Device-local (VRAM)**: block 256 MB (memory type 0, `VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT`)
+- **Device-local (VRAM)**: block 256 MiB cho memory type device-local phù hợp (chọn theo `memoryTypeBits` của buffer); nếu `vkAllocateMemory` 256 MiB thất bại thì thử lại 128 MiB. Block được tạo lazily ở lần `allocate()` đầu tiên.
 - **Host-visible (RAM)**: **chưa implement** — fallback `vkAllocateMemory` cho buffer có `HOST_VISIBLE`
-- **Tham số**: alignment 256 KiB, fallback 128 MB nếu block chưa đủ
-- **API**: `SubAllocator::alloc(size, alignment, requireDeviceLocal, memoryTypeIndex, outOffset, outMemory)` + `SubAllocator::free(offset, size, memory)`
+- **Cấp phát**: linear bump pointer + free-list first-fit; `free()` sắp xếp và gộp (coalesce) các range chồng nhau hoặc kề nhau. Alignment lấy theo `VkMemoryRequirements::alignment` của từng buffer; block đầy thì tạo block 256 MiB mới.
+- **API** (`src/sub_allocator.h`): `SubAllocator::init(device, physicalDevice)`, `SubAllocator::allocate(const VkMemoryRequirements& reqs, SubAllocation& out)` (trả `{memory, offset, blockIndex}`), `SubAllocator::free(offset, size, blockIndex)`, `SubAllocator::destroy()`.
 - **Tích hợp**: `createBuffer()` dùng sub-allocator cho pure device-local buffer (không `HOST_VISIBLE`); fallback `vkAllocateMemory` cho buffer khác.
-- **Leak check**: `destroy()` log tổng allocated/freed, cảnh báo nếu có leak.
+- **Leak check**: `destroy()` log tổng allocated / individual frees / remaining freed with blocks để đối chiếu.
 
 #### 2. VK_EXT_memory_budget
 - Probe lúc `initVulkan()` sau `vkCreateDevice`; nếu extension có thì `g_memBudgetAvailable = true`.
-- Log mỗi **60 frame** (`kMemoryBudgetLogInterval`) + log cuối cùng khi cleanup:
+- Log mỗi **60 frame** (`kMemoryBudgetLogInterval`) khi chạy `--verbose` (mặc định chỉ log lần cuối khi cleanup):
   - In tổng số heap, mỗi heap: `budget (MB)`, `usage (MB)`, `usage%`
   - **Cảnh báo >85%**: dấu `** WARNING >85% **` nếu heap usage vượt 85% budget.
 - Query dùng `vkGetPhysicalDeviceMemoryProperties2` + `VkPhysicalDeviceMemoryBudgetPropertiesEXT` trong pNext chain (không cần function pointer riêng).
@@ -2567,7 +2573,7 @@ Bước này thêm **block sub-allocator** (header-only `src/sub_allocator.h`) v
 
 ---
 
-### Mở rộng 17 - Step 13b (partial): Worker Balance Detection + Descriptor Buffer Extension Probe
+### Mở rộng 17 — Step 13b (partial): Worker Balance Detection + Descriptor Buffer Extension Probe
 
 Bước này thêm:
 1. **Worker balance detection**: Phát hiện imbalance >30% giữa 2 worker thread, log tối đa 5 lần (**detection only, no rebalancing**).
@@ -2588,7 +2594,7 @@ Bước này thêm:
 #### 3. Kết quả kiểm chứng
 | Test | Kết quả |
 |---|---|
-| `run.bat --frames 60 --no-vsync --entity-count 65536` | Worker imbalance detected: Worker 0 (RT background + entities[0..2]) ~46-52% slower than Worker 1 (entities[3..5] + particle); 5 log entries max (detection only) |
+| `run.bat --frames 60 --no-vsync --entity-count 65536` | Worker imbalance detected: Worker 0 (RT background + entities[0..2]) ~46-52% slower than Worker 1 (entities[3..5] + particle; số đo thời Step 13b, trước khi worker 1 thêm bullet và main thread thêm UI secondary); 5 log entries max (detection only) |
 | `run.bat --frames 60 --no-vsync --descriptor-buffer` | Extension enabled, feature enabled; **vẫn dùng descriptor set**; 0 validation error; FPS comparable |
 
 #### 4. File mới/thay đổi (Step 13b partial)
@@ -2597,7 +2603,7 @@ Bước này thêm:
 
 ---
 
-### Mở rộng 18 - Step 14: Dynamic Rendering + Synchronization2
+### Mở rộng 18 — Step 14: Dynamic Rendering + Synchronization2
 
 Bước này chuyển đổi toàn bộ pipeline từ render pass truyền thống (`VkRenderPass` + `VkFramebuffer`) sang **VK_KHR_dynamic_rendering** (Vulkan 1.3 core) và chuyển toàn bộ barrier sang **VK_KHR_synchronization2** (`vkCmdPipelineBarrier2` + `VkDependencyInfo`).
 
@@ -2648,7 +2654,7 @@ Bước này chuyển đổi toàn bộ pipeline từ render pass truyền thố
 
 ---
 
-### Mở rộng 19 - Step 15: Reflection Decimation (Floor RT Reflections)
+### Mở rộng 19 — Step 15: Reflection Decimation (Floor RT Reflections)
 
 Bước này thêm **reflection decimation** cho phản chiếu sàn (floor reflections) trong `background.frag` để giảm tải RT ray query khi bật `--reflections`.
 
@@ -2709,24 +2715,26 @@ Bước này thêm **reflection decimation** cho phản chiếu sàn (floor refl
 
 ---
 
-### Mở rộng 20 - Step 16: Gameplay loop + HP + win/lose + bullet system
+### Mở rộng 20 — Step 16: Gameplay loop + HP + win/lose + bullet system
 
 Bước này biến demo di chuyển thành một vòng chơi có luật hẳn hoi: bắn đạn, máu (HP), enemy chết/hồi sinh, điều kiện thắng/thua. Logic thuần C++ nằm trong `src/game.h` / `src/game.cpp`; phần Vulkan chỉ thêm render đạn và truyền tham số.
 
+> Lưu ý: từ commit `065662d`, các log sự kiện `[Bullet]`, `[Combat]`, `[Enemy]` chỉ in khi chạy `--verbose`; các bảng kiểm chứng trong mục này là kết quả đo ở thời điểm Step 16 (khi đó log còn in mặc định).
+
 #### 1. Bullet system
 - **Pool cố định 32 viên** (`kMaxBullets`), mỗi viên là `Bullet { pos, vel, life, active, baseScale }`; hết slot thì thôi (không cấp phát động).
-- Bắn bằng **`Space`** theo hướng input gần nhất (`lastInputDir`, mặc định sang phải); cooldown, tốc độ, tuổi thọ đạn chỉnh được qua cờ (bảng dưới). Log `[Bullet] fired slot i: pos=(x, y) vel=(vx, vy) life=Ls`.
+- Bắn bằng **`Space`** theo hướng input gần nhất (`lastInputDir`, mặc định sang phải); cooldown, tốc độ, tuổi thọ đạn chỉnh được qua cờ (bảng dưới). Log `[Bullet] fired slot i: pos=(x, y) vel=(vx, vy) life=Ls` (chỉ in khi `--verbose`).
 - `updateBullets()` được gọi **đúng 1 lần mỗi frame** trong `updateGame()`: tích phân vị trí, trừ `life`; đạn hết hạn hoặc ra khỏi màn hình thì despawn.
-- `processBulletCollisions()`: AABB đạn–enemy → `enemy.hp -= 1`, đạn biến mất (1 đạn chỉ trúng 1 enemy); log `[Bullet] hit enemy[i] -> HP h/m`.
+- `processBulletCollisions()`: AABB đạn–enemy → `enemy.hp -= 1`, đạn biến mất (1 đạn chỉ trúng 1 enemy); log `[Bullet] hit enemy[i] -> HP h/m` (chỉ in khi `--verbose`).
 - **Vẽ** bằng sprite pipeline sẵn có: tint vàng, texture slot 0, scale 0.12 qua `bulletModelMatrix()`; chỉ **recording worker 1** vẽ đạn (sau dải entity của nó và sau particle draw), và rebind `graphicsPipeline_`, `pipelineLayout_`, vertex/index buffer, `descriptorSets_[frameIndex]` trước khi đẩy push constant; worker 0 không vẽ đạn.
 - Kiểm chứng đường vẽ đơn: `std::array<std::atomic<uint64_t>, 2> bulletDrawsByWorker_` đếm số draw theo worker, in khi thoát `Bullet draw summary: N bullet draws over F frames (worker 0: 0, worker 1: N; single draw path in worker 1 after particles).`
 - Đạn **không nằm trong TLAS** nên không đổ bóng/không phản chiếu (đúng thiết kế).
 
 #### 2. HP + combat
 - Player HP mặc định 3 (`--player-hp`, 1..10), enemy HP mặc định 3 (`--enemy-hp`, 1..10). `makePlayerEntity(playerHp_)` / `makeEnemyEntity(..., enemyHp_)` gán cả `hp` và `maxHp` ngay khi tạo entity (tham số gameplay được khai báo trước `entities_` trong class), nên `--player-hp`/`--enemy-hp` có tác dụng thật; log lúc khởi động `[Step 16] HP init: player=P/P (--player-hp P), enemies: enemy[1]=E/E ... (--enemy-hp E); invuln=..., respawn=..., fireCooldown=..., bulletSpeed=..., bulletLife=..., survive=...`.
-- Sát thương kiểu **edge-trigger** (`processEnemyPlayerDamage`): với mỗi enemy, ngoài `Attack` (kể cả `Dead`) thì `collidingWithPlayer = false`; trong `Attack`, `overlapping = overlaps(AABB player, AABB enemy)`, chỉ cạnh lên `overlapping && !enemy.collidingWithPlayer` mới có thể gây 1 HP, sau đó `enemy.collidingWithPlayer = overlapping`. Player đứng yên trong enemy `Attack` chỉ mất **1 HP** cho tới khi tách ra rồi chạm lại; `player.invulnTimer > 0` chặn đòn, mỗi frame tối đa 1 lần trúng. Log `[Combat] player hit by enemy[i] -> HP h/m, invuln=X.XXs (overlap edge)`.
+- Sát thương kiểu **edge-trigger** (`processEnemyPlayerDamage`): với mỗi enemy, ngoài `Attack` (kể cả `Dead`) thì `collidingWithPlayer = false`; trong `Attack`, `overlapping = overlaps(AABB player, AABB enemy)`, chỉ cạnh lên `overlapping && !enemy.collidingWithPlayer` mới có thể gây 1 HP, sau đó `enemy.collidingWithPlayer = overlapping`. Player đứng yên trong enemy `Attack` chỉ mất **1 HP** cho tới khi tách ra rồi chạm lại; `player.invulnTimer > 0` chặn đòn, mỗi frame tối đa 1 lần trúng. Log `[Combat] player hit by enemy[i] -> HP h/m, invuln=X.XXs (overlap edge)` (chỉ in khi `--verbose`).
 - Trúng đòn: `player.hp -= 1`, `player.invulnTimer = invulnTime` (`--invuln-time`, 0..5 s); `updatePlayerInvuln()` trừ `dt` và kẹp về 0. Trong lúc `invulnTimer > 0` (và game còn `Playing`), `entityTint()` cho player nhấp nháy **8 Hz**: `sin(2π·8·t) > 0` → tint đỏ nhạt `{1.0, 0.40, 0.40}`, nửa chu kỳ còn lại → trắng; nhấp nháy dừng khi `Won`/`Lost`.
-- Enemy hết HP → `EnemyState::Dead`: đây là trạng thái FSM thật (`enemyStateName`, `runStateBehavior`, `fsmNextState`, `setEnemyState` đều có nhánh `Dead`). `updateGame()` bỏ qua enemy `Dead`; `applyMlpDecisions()` bỏ qua mọi hàng MLP cho enemy `Dead`; `updateEnemy()`/`updateEnemyBehavior()` là no-op khi `Dead`; `fsmNextState(Dead)` giữ `Dead`. **Chỉ `updateEnemyRespawn()`** tăng `stateTime` khi `Dead` và là nơi duy nhất rời `Dead`: đủ `--respawn-time` (mặc định 3 s) thì hồi sinh tại `home` với HP đầy, về `Idle`, `collidingWithPlayer = false`. Log đúng 1 lần mỗi lần chết `[Enemy] enemy[i] dead -> respawn in 3.0s` (`%.1f`) và 1 lần hồi sinh `[Enemy] enemy[i] respawned at home (x, y) with HP h/m`.
+- Enemy hết HP → `EnemyState::Dead`: đây là trạng thái FSM thật (`enemyStateName`, `runStateBehavior`, `fsmNextState`, `setEnemyState` đều có nhánh `Dead`). `updateGame()` bỏ qua enemy `Dead`; `applyMlpDecisions()` bỏ qua mọi hàng MLP cho enemy `Dead`; `updateEnemy()`/`updateEnemyBehavior()` là no-op khi `Dead`; `fsmNextState(Dead)` giữ `Dead`. **Chỉ `updateEnemyRespawn()`** tăng `stateTime` khi `Dead` và là nơi duy nhất rời `Dead`: đủ `--respawn-time` (mặc định 3 s) thì hồi sinh tại `home` với HP đầy, về `Idle`, `collidingWithPlayer = false`. Log đúng 1 lần mỗi lần chết `[Enemy] enemy[i] dead -> respawn in 3.0s` (`%.1f`) và 1 lần hồi sinh `[Enemy] enemy[i] respawned at home (x, y) with HP h/m` (các log sự kiện này chỉ in khi `--verbose`).
 - Ẩn sprite enemy chết: CPU đặt `enemy.scale = 0`; `write_tlas_instances.comp` không ghi ma trận suy biến (`scale = 0` làm hàng XY bằng 0) mà giữ nguyên số instance TLAS (4102) và ghi một hộp cực nhỏ (`sc = 0.001`, cao `0.001`) đặt xa ở `z = -100` — tia shadow/reflection chỉ đi trong `z >= 0` nên không bao giờ chạm; mọi hàng ma trận vẫn hữu hạn và khả nghịch.
 - Va chạm player–enemy giờ gây sát thương thật; log `Hit: player-enemy[i]` của bước 6 được thay bằng hệ damage này.
 
@@ -2935,8 +2943,8 @@ Với VS2022, chọn workload **Desktop development with C++** trong Visual Stud
 | `'rayQueryEXT' : undeclared identifier` khi compile shader RT | glslang/glslc 16.7 cần `#version 460` (không phải 450) cùng `#extension GL_EXT_ray_query : enable` và `--target-env=vulkan1.3` |
 | `'gl_RayFlagsCullBackFaceEXT' : undeclared identifier` | Hằng này thuộc `GLSL_EXT_ray_tracing`; với `GL_EXT_ray_query` dùng `gl_RayFlagsCullBackFacingTrianglesEXT` |
 | `Device does not support VK_KHR_ray_query ...` | Driver/GPU không expose RT extension hoặc feature `rayQuery`/`accelerationStructure`/`bufferDeviceAddress`; kiểm tra `vulkaninfo | findstr /i "ray_query acceleration_structure"` và cập nhật driver |
-| Log có `[MLP] ... FSM-fallback ...` | Kết quả GPU không hợp lệ (NaN, tổng xác suất lệch 1, `action != argmax`), độ tự tin `conf < 0.34`, hoặc snapshot cũ (`state` đổi trong lúc chờ GPU). FSM C++ quyết định thay; xem `p=[...] conf=...` để biết lý do. Nếu lặp lại liên tục, kiểm tra layout `kMlpWeights` / `MlpEnemyIo` có khớp `mlp.comp` không |
-| Muốn chạy lại hành vi FSM thuần (bước 4–6) | `run.bat --fsm` (hoặc `.\build\vulkan_and_game.exe --fsm`): MLP không dispatch, log `[FSM]` và `MLP summary: disabled ...` |
+| Log có `[MLP] ... FSM-fallback ...` (khi chạy `--verbose`) | Kết quả GPU không hợp lệ (NaN, tổng xác suất lệch 1, `action != argmax`), độ tự tin `conf < 0.34`, hoặc snapshot cũ (`state` đổi trong lúc chờ GPU). FSM C++ quyết định thay; xem `p=[...] conf=...` để biết lý do. Nếu lặp lại liên tục, kiểm tra layout `kMlpWeights` / `MlpEnemyIo` có khớp `mlp.comp` không |
+| Muốn chạy lại hành vi FSM thuần (bước 4–6) | `run.bat --fsm` (hoặc `.\build\vulkan_and_game.exe --fsm`): MLP không dispatch, `MLP summary: disabled ...` vẫn in khi thoát; log chuyển trạng thái `[FSM]` chỉ in khi thêm `--verbose` |
 | Train lại MLP / đổi kiến trúc | Sửa `tools/train_enemy_mlp.py` (kiến trúc, dữ liệu, target), chạy `python tools/train_enemy_mlp.py` → copy 684 số trong `tools/enemy_mlp_weights.txt` vào `kMlpWeights` (`src/main.cpp`, đúng thứ tự W1[24][8] neuron-major, b1[24], W2[16][24], b2[16], W3[4][16], b3[4]); nếu đổi kích thước layer phải sửa thêm hằng số + offset trong `mlp.comp` và `main.cpp` |
 | `Asset not found: shaders/mlp.comp.spv` | Build lại bằng `build.bat` để CMake compile + copy `mlp.comp.spv` cạnh exe |
 | `Asset not found: shaders/particle.task.spv` / `particle.mesh.spv` | Build lại bằng `build.bat` để CMake compile + copy 2 shader mesh/task cạnh exe |
@@ -2983,3 +2991,10 @@ Cột "Mục" trỏ tới số phần mở rộng tương ứng trong tài liệ
 | `c22ecfe` | `step17-ui-text-clean` | Mở rộng 21 | Step 17: README docs + screenshots + validation results |
 | `765c880` | `step18-audio-clean` | Mở rộng 22 | Step 18: khung âm thanh miniaudio (chưa tổng hợp và chưa phát tiếng) |
 | `7606d83` | — | Mở rộng 22 | Step 18 (sửa): SFX tổng hợp thật bằng miniaudio, nối `audio_init`/`audio_shutdown` vào `initVulkan`/`cleanup`, `--no-audio` có tác dụng, các tiếng chỉ phát khi có sự kiện thật |
+| `5e316c5` | — | — | Docs: ghi lại bản sửa âm thanh Step 18 trong Phụ lục A |
+| `096a097` | — | — | `build.bat`/`run.bat` tự tìm toolchain trên máy khác; cập nhật README |
+| `cd06ead` | — | — | Bỏ ưu tiên thiết bị dành riêng RX 7600 và tiêu đề cửa sổ; cập nhật README |
+| `dda99af` | — | — | Sửa thông báo lỗi `build.bat` theo đúng thành phần còn thiếu; cập nhật README |
+| `b5b30b9` | — | — | README gọn, chuyển nhật ký đầy đủ sang `DEVLOG.md` |
+| `1aa6bb5` | — | — | Đổi tên project/tài liệu thành `vulkan-arena` |
+| `065662d` | — | — | `--verbose` gating log sự kiện; coalesce free range trong `SubAllocator`; sửa comment `baseScale` |

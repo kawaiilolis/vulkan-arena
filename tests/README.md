@@ -19,7 +19,7 @@ without creating a Vulkan device or a window:
   non-Attack / Dead / non-Enemy / separated / edge-touching contacts never damage;
 - win/lose priority (`checkWinLose`), state names, `makeBulletEntity` field copies.
 
-Not covered here (verified by the live run, see the main README): the 8 Hz player blink
+Not covered here (verified by the live run, see DEVLOG.md): the 8 Hz player blink
 (`entityTint` lives in `src/main.cpp` and depends on `simulationTime_` / `gameState_`),
 the worker-1-only bullet draw, HP flag wiring in `makePlayerEntity`/`makeEnemyEntity`,
 and the MLP/Dead skip in `applyMlpDecisions` (also in `main.cpp`).

@@ -68,7 +68,7 @@ echo   setx MSYS2_ROOT "D:\my-msys64"
 echo.
 echo Option B - use any CMake + Ninja + C++20 toolchain already on PATH
 echo   (Visual Studio, standalone MinGW, ...); Vulkan and GLFW then have to be
-echo   discoverable by CMake. See README.md, section "Ghi chu khi chuyen sang
+echo   discoverable by CMake. See DEVLOG.md, section "Ghi chu khi chuyen sang
 echo   Visual Studio 2022".
 goto :no_cmake_end
 

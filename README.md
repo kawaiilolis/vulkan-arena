@@ -17,7 +17,7 @@ Trò chơi 2D top-down viết thẳng bằng **Vulkan** (C++20 + CMake), không 
 - **MSYS2 UCRT64** (khuyên dùng, không cần quyền admin) — cài các package:
 
   ```
-  pacman -S --needed mingw-w64-ucrt-x86_64-toolchain mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-shaderc mingw-w64-ucrt-x86_64-vulkan-headers mingw-w64-ucrt-x86_64-vulkan mingw-w64-ucrt-x86_64-glfw
+  pacman -S --needed mingw-w64-ucrt-x86_64-toolchain mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-shaderc mingw-w64-ucrt-x86_64-vulkan-headers mingw-w64-ucrt-x86_64-vulkan mingw-w64-ucrt-x86_64-vulkan-validation-layers mingw-w64-ucrt-x86_64-glfw
   ```
 
 - Hoặc bộ CMake + Ninja + C++20 bất kỳ có trên PATH (Visual Studio 2022, MinGW…) kèm Vulkan SDK.
@@ -40,7 +40,7 @@ run.bat --help   :: xem tất cả tuỳ chọn
 | `Space` | Bắn đạn |
 | `Esc` | Thoát |
 
-Enemy đổi màu theo trạng thái: xám (đứng yên/tuần tra) → vàng (đuổi) → đỏ (tấn công). Bắn hạ enemy để trừ HP, hết HP thì nó chết và hồi sinh sau vài giây. **Sống sót 60 giây để thắng**, hết HP thì thua.
+Enemy đổi màu theo trạng thái: xám (Idle) → xanh dương (Patrol) → vàng (Chase) → đỏ (Attack). Bắn enemy để trừ HP; hết HP thì enemy chết và hồi sinh sau vài giây. **Sống sót 60 giây để thắng**, hết HP thì thua.
 
 ## Các cờ hay dùng
 
@@ -49,6 +49,7 @@ Enemy đổi màu theo trạng thái: xám (đứng yên/tuần tra) → vàng (
 | `--fsm` | Tắt MLP, dùng FSM C++ thuần |
 | `--frames N` | Chạy N frame rồi tự thoát (smoke test) |
 | `--no-vsync` | Bỏ khóa FPS |
+| `--verbose` | In log từng sự kiện (MLP/FSM, combat, đạn, stage stats); mặc định chỉ in log khởi động/tổng kết |
 | `--rt-samples 1/2/4/8` | Số tia bóng mỗi pixel (mặc định 4) |
 | `--reflections` | Bật phản chiếu RT trên sàn |
 | `--particle-count P` / `--entity-count K` | Số particle / entity trang trí |
@@ -81,4 +82,4 @@ Logic game (va chạm, đạn, HP, thắng/thua…) được test độc lập k
 
 ## Tài liệu chi tiết
 
-Nhật ký phát triển đầy đủ (18 bước + 22 mở rộng, thông số kỹ thuật từng thành phần, hiệu năng, lỗi thường gặp, hướng dẫn chuyển sang Visual Studio 2022): **[DEVLOG.md](DEVLOG.md)**.
+Nhật ký phát triển đầy đủ (10 bước + 22 mở rộng, thông số kỹ thuật từng thành phần, hiệu năng, lỗi thường gặp, hướng dẫn chuyển sang Visual Studio 2022): **[DEVLOG.md](DEVLOG.md)**.

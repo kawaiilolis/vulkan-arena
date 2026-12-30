@@ -7775,7 +7775,7 @@ int main(int argc, char** argv) {
             particleCount = value;
         } else if (argument == "--help" || argument == "-h") {
             std::cout << "Usage: vulkan_and_game [--frames N] [--fsm] [--legacy-particles] "
-                         "[--no-vsync] [--verbose] [--tlas-rebuild] [--descriptor-buffer]\n"
+                         "[--no-vsync] [--verbose] [--no-audio] [--tlas-rebuild] [--descriptor-buffer]\n"
                          "       [--rt-samples N] [--reflections] [--reflection-decimation N] [--entity-count K] "
                          "[--particle-count P] [--rt-entity-lod K] [--rt-lod-threshold F] [--rt-decimation N]\n"
                          "       [--player-hp N] [--enemy-hp N] [--invuln-time S] [--respawn-time S] "
@@ -7786,9 +7786,12 @@ int main(int argc, char** argv) {
                          "                       the VK_EXT_mesh_shader task+mesh particle pipeline\n"
                          "  --verbose            print per-event logs: MLP/FSM decisions, combat,\n"
                          "                       bullet/respawn lines, per-frame stage stats\n"
+                         "  --no-audio           disable audio (do not open a playback device;\n"
+                         "                       audio_play() becomes a no-op)\n"
                          "  --no-vsync           disable vsync (use MAILBOX or IMMEDIATE present mode)\n"
                          "  --tlas-rebuild       force TLAS full rebuild every frame (instead of UPDATE mode)\n"
-                         "  --descriptor-buffer  (experimental) use VK_EXT_descriptor_buffer for UBO+TLAS\n"
+                         "  --descriptor-buffer  (experimental) enable VK_EXT_descriptor_buffer extension +\n"
+                         "                       feature only (usage deferred; descriptor sets still used)\n"
                          "  --rt-samples N       shadow rays per RT pixel: 1 (A/B baseline), 2, 4 (default), 8\n"
                          "  --reflections        enable floor RT reflections in background.frag\n"
                          "  --reflection-decimation N  floor reflection decimation: 1 (default), 2 (checkerboard), 4 (block)\n"
@@ -7804,7 +7807,8 @@ int main(int argc, char** argv) {
                          "  --fire-cooldown S    delay between bullets (0.05..2 s, default 0.25)\n"
                          "  --bullet-speed V     bullet speed (0.5..20 units/s, default 4)\n"
                          "  --bullet-life S      bullet lifetime (0.1..10 s, default 2)\n"
-                         "  --survive-time S     survive this long to win (1..300 s, default 60)\n";
+                         "  --survive-time S     survive this long to win (1..300 s, default 60)\n"
+                         "  --help, -h           print this help message and exit\n";
             return EXIT_SUCCESS;
         } else {
             std::cerr << "Unknown or incomplete argument: " << argument << "\n";
