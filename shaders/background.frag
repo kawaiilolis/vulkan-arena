@@ -256,11 +256,6 @@ void main() {
     // ---- Step 11: optional planar floor reflections (--reflections) -----------
     if (camera.rtParams.y > 0.5) {
         const vec3 viewDir = normalize(fragViewDir);
-        // Reflect the camera view ray off the z = 0 floor (+Z normal) so it
-        // climbs into the extruded sprite boxes.
-        const vec3 mirrorDir = reflect(viewDir, vec3(0.0, 0.0, 1.0));
-        const int extraRays = shadowSamples <= 1 ? 2 : (shadowSamples == 2 ? 1 : 0);
-        const int reflectionSamples = 1 + extraRays;
 
         // Step 15: Reflection decimation (1=full, 2=checkerboard, 4=2x2 block).
         // Only a subset of pixels trace the expensive reflection rays.
@@ -281,7 +276,6 @@ void main() {
 
         vec3 reflColor = vec3(0.0);
         if (traceReflection) {
-            const vec3 viewDir = normalize(fragViewDir);
             // Reflect the camera view ray off the z = 0 floor (+Z normal) so it
             // climbs into the extruded sprite boxes.
             const vec3 mirrorDir = reflect(viewDir, vec3(0.0, 0.0, 1.0));
@@ -310,11 +304,8 @@ void main() {
             }
             reflColor = reflSum / float(reflectionSamples);
         } else {
-            // Decimated pixel: use a cheaper approximation.
-            // Blend between floor color and a dark reflection fallback.
-            const vec3 viewDir = normalize(fragViewDir);
-            const float grazing = 1.0 - clamp(-viewDir.z, 0.0, 1.0);
-            const float gloss = 0.34 + 0.35 * grazing;
+            // Decimated pixel: use a cheaper approximation instead of tracing
+            // the reflection ray(s).
             reflColor = vec3(0.02, 0.02, 0.03) * (0.5 + 0.5 * pool * intensity);
         }
 

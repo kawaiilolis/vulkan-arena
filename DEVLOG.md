@@ -82,7 +82,7 @@ Visual Studio 2022 và Vulkan SDK; project vẫn là CMake chuẩn nên mở đ�
 
 ### Trạng thái đã kiểm chứng trên máy này
 
-> Cập nhật theo code hiện tại (sau commit `065662d` và các sửa tài liệu kèm theo); các bảng kiểm chứng trong từng bước của nhật ký là số liệu lịch sử tại thời điểm làm.
+> Cập nhật theo cây mã nguồn hiện tại (sau `9a0f4c9`, gồm bản sửa 2026-12-31: RT LOD top-K thật trên GPU, tách CPU work/waits trong profiler, kiểm tra cờ nghiêm ngặt, gate MLP khi đã thắng/thua); các bảng kiểm chứng trong từng bước của nhật ký là số liệu lịch sử tại thời điểm làm.
 
 | Hạng mục | Kết quả |
 |---|---|
@@ -91,7 +91,7 @@ Visual Studio 2022 và Vulkan SDK; project vẫn là CMake chuẩn nên mở đ�
 | Vulkan runtime | loader 1.4.363, device API 1.4.367 |
 | Validation layer | `VK_LAYER_KHRONOS_validation` 1.4.370 (MSYS2) |
 | Build | CMake 4.5.2 + Ninja + GCC 16.2.0, không warning |
-| Chạy thử (2026-12-30) | `build.bat` + `game_logic_test` 82/82 + 120 frame mặc định và `--verbose` + 60 frame có audio + 30 frame tổ hợp `--fsm --legacy-particles --reflections --rt-samples 8 --reflection-decimation 4 --descriptor-buffer --verbose ...`: exit 0, không có thông báo validation nào; các lần test resize/visual/Step 9–16 trước đây được ghi lại trong từng mục của nhật ký |
+| Chạy thử (2026-12-31) | `build.bat` + `game_logic_test` 82/82 + 120 frame mặc định `--verbose` (`--no-vsync --no-audio`), 60 frame có audio (`--no-vsync`), 30 frame vsync, 30 frame tổ hợp `--fsm --legacy-particles --reflections --rt-samples 8 --reflection-decimation 4 --descriptor-buffer --tlas-rebuild --no-audio --no-vsync`, win test `--frames 600 --no-vsync --no-audio --verbose --survive-time 1`, ma trận RT LOD (4096/16384/65536 entity, 2 lần chạy mỗi cấu hình, 240 frame), 11 trường hợp cờ sai → exit 1: tất cả exit 0, 0 thông báo validation; các lần test resize/visual/Step 9–16 trước đây được ghi lại trong từng mục của nhật ký |
 | Nội dung | 6 sprite (1 player + 4 enemy do MLP quyết định + 1 object), 4 texture sprite 512×512 RGBA (`player.png`, `enemy_idle.png`, `enemy_chase.png`, `obstacle.png`) + 1 font atlas bitmap (`font_atlas.png`, HUD), alpha blend; nền sàn ray-traced đổ bóng + ánh sáng 2D |
 | Bindless | Descriptor indexing (`descriptorIndexing`, `runtimeDescriptorArray`, `shaderSampledImageArrayNonUniformIndexing`, `descriptorBindingPartiallyBound`), `sampler2D textures[]` 8 slot (đang bind 5: player, enemy_idle, enemy_chase, obstacle, font_atlas; 3 slot để trống), `VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT` |
 | Camera | 1 `CameraUBO` 112 byte (`view * projection` 64 byte + `vec4 light` 16 byte + `vec4 rtParams` 16 byte + `vec4 reflParams` 16 byte) cập nhật 1 lần/frame, dùng chung cho mọi sprite + particle + background + entity; đèn elip quay quanh trong mặt phẳng chơi |
@@ -99,11 +99,11 @@ Visual Studio 2022 và Vulkan SDK; project vẫn là CMake chuẩn nên mở đ�
 | Model + tint + texture | Push constant 112 byte (`mat4 model` + `vec4 tint` + `int32_t textureIndex` + `int32_t uiFlags` + 8 byte padding + `vec4 uvRect`) cho từng sprite, `vkCmdPushConstants` + `vkCmdDrawIndexed` mỗi entity |
 | AI / va chạm | 4 enemy Idle/Patrol/Chase/Attack/Dead; trạng thái do **MLP trên GPU** quyết định ở 10 Hz (fallback FSM C++), `--fsm` dùng FSM C++ thuần (`fsmNextState` trong `src/game.cpp`); AABB player–enemy, enemy `Attack` chạm player gây damage edge-trigger (thay log `Hit` từ Step 16); log `[MLP]`/`[FSM]`/`[Combat]` chỉ in khi `--verbose` |
 | Enemy MLP | `mlp.comp` (GLSL 450): **8 → 24 → 16 → 4**, ReLU + softmax, **684 trọng số cố định** (2736 byte) trong SSBO (binding 0) + IO SSBO 4 × 64 byte (binding 1), descriptor set + pipeline riêng; 1 workgroup × 4 invocation = 4 enemy/dispatch, chạy **~10 Hz** (không phải mỗi frame), fence async + staging readback; argmax → state, FSM C++ làm tham chiếu + fallback |
-| Compute particles | Compute pipeline riêng (`particle.comp`, 256 invocation/workgroup, 64 workgroup/frame), SSBO 16384 × 32 byte = 512 KiB (`HOST_VISIBLE \| DEVICE_LOCAL`), binding 2 (vertex + compute + mesh), barrier `COMPUTE → MESH_SHADER_EXT` (legacy: `VERTEX`), push constant compute 96 byte |
-| Vẽ particle | **`VK_EXT_mesh_shader`** (mặc định): `particle.task` (1 task workgroup, `EmitMeshTasksEXT(256,1,1)` + task payload) → `particle.mesh` (256 workgroup × 64 invocation, mỗi invocation 1 particle → 4 đỉnh + 2 tam giác, `SetMeshOutputsEXT`, đọc SSBO binding 2) → `particle.frag` (additive blend giữ nguyên), vẽ bằng `vkCmdDrawMeshTasksEXT(1, 1, 1)`, không vertex buffer; **legacy fallback** (`--legacy-particles` hoặc GPU thiếu extension): `particle.vert` + `particle.frag`, 1 instanced draw `vkCmdDraw(4, 16384)` |
+| Compute particles | Compute pipeline riêng (`particle.comp`, 256 invocation/workgroup, `particleCount / 256` workgroup/frame; mặc định 64 workgroup = 16384 particle), SSBO `particleCount × 32 byte` (mặc định 16384 × 32 = 512 KiB, đổi bằng `--particle-count`, `HOST_VISIBLE \| DEVICE_LOCAL`), binding 2 (vertex + compute + mesh), barrier `COMPUTE → MESH_SHADER_EXT` (legacy: `VERTEX`), push constant compute 96 byte |
+| Vẽ particle | **`VK_EXT_mesh_shader`** (mặc định): `particle.task` (1 task workgroup, đọc push constant `particleCount`/`workgroupCount` → `EmitMeshTasksEXT(workgroupCount,1,1)` + task payload) → `particle.mesh` (`workgroupCount` workgroup × 64 invocation, mỗi invocation 1 particle → 4 đỉnh + 2 tam giác, `SetMeshOutputsEXT`, đọc SSBO binding 2; mặc định 256 workgroup = 16384 particle) → `particle.frag` (additive blend giữ nguyên), vẽ bằng `vkCmdDrawMeshTasksEXT(1, 1, 1)`, không vertex buffer; **legacy fallback** (`--legacy-particles` hoặc GPU thiếu extension): `particle.vert` + `particle.frag`, 1 instanced draw `vkCmdDraw(4, particleCount)` |
 | Mesh shader | Probe lúc khởi động: `VK_EXT_mesh_shader` có trên RX 7600 (API 1.4.367), `taskShader = 1`, `meshShader = 1`, `multiviewMeshShader = 1`, `primitiveFragmentShadingRateMeshShader = 1`, `meshShaderQueries = 0`; giới hạn: task 1024 invocation, payload 16384 B, task shared 32768 B, mesh 256 invocation, max output 256 đỉnh / 256 primitive / 8192 layer, output memory 32768 B; `vkCmdDrawMeshTasksEXT` load qua `vkGetDeviceProcAddr`; task/mesh SPIR-V compile `--target-env=vulkan1.2` (SPIR-V 1.5, `OpExecutionMode LocalSize`) |
-| Ghi command buffer đa luồng | 2 worker thread persistent, mỗi worker 1 `VkCommandPool` riêng trên graphics family 0 + 2 secondary command buffer (1/frame-in-flight, tổng 4 worker secondary); worker 0 record RT background + entities[0..2], worker 1 record entities[3..5] + particle task/mesh draw + bullet draw (sau particle); main thread record primary (compute particle + MLP + TLAS) song song và 2 UI text secondary (1/frame-in-flight, record sau worker); primary dùng `VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS` + `vkCmdExecuteCommands`, 1 `vkQueueSubmit`/frame; join worker trước khi destroy pool lúc cleanup, resize an toàn |
-| Hiệu năng | Đo lại 2026-12-30 (`--frames 120 --no-vsync --no-audio --verbose`): GPU tổng trung bình ~1.49 ms/frame, ~418–432 FPS; số cũ lúc bật vsync 120 Hz: compute dispatch particle ~0.003–0.004 ms/frame (GPU timestamp), MLP inference ~0.010 ms/batch 4 enemy (10 batch/s), 1280×720 ~120–121 FPS kể cả ray query + mesh shader + ghi đa luồng (120 frame: 0.990 s = 121.2 FPS; A/B 600 frame: mesh 5.002 s = 120.0 FPS vs legacy 4.996 s = 120.1 FPS; 3000 frame visual test: particle avg 0.004 ms, MLP avg 0.0094 ms, 25.078 s = 119.6 FPS); cửa sổ ghi song song trung bình ~0.33 ms/frame (gồm cả phần main thread record compute + TLAS) |
+| Ghi command buffer đa luồng | 2 worker thread persistent, mỗi worker 1 `VkCommandPool` riêng trên graphics family 0 + 2 secondary command buffer (1/frame-in-flight, tổng 4 worker secondary); worker 0 record RT background + entities[0..2], worker 1 record entities[3..5] + particle task/mesh draw + bullet draw (sau particle); main thread record primary (compute particle + entity_update/entity_cull/write_tlas_instances + TLAS build) song song và 2 UI text secondary (1/frame-in-flight, record sau worker), đồng thời cứ ~100 ms (chỉ khi `Playing`) ghi + submit command buffer MLP riêng không đồng bộ (fence `mlpFence_`, ngoài primary, không wait trong submit); primary dùng `VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS` + `vkCmdExecuteCommands`, 1 `vkQueueSubmit`/frame; join worker trước khi destroy pool lúc cleanup, resize an toàn |
+| Hiệu năng | Đo lại 2026-12-31 (`--frames 240 --no-vsync --no-audio --verbose`, 4096 entity, RT LOD mặc định top-512 thật, 2 lần chạy): GPU tổng trung bình ~1.73–1.78 ms/frame, ~424–438 FPS; `--rt-entity-lod 0` (full RT mọi entity): ~2.68–2.95 ms, ~275–302 FPS; `--rt-entity-lod 0 --rt-lod-threshold 600` (không entity nào full RT): ~1.44–1.61 ms, ~458–505 FPS (chi tiết ở Mở rộng 15 §8). Số đo cũ 2026-12-30 (`--frames 120 --no-vsync --no-audio --verbose`): GPU tổng trung bình ~1.49 ms/frame, ~418–432 FPS (bản cũ khi đó LOD mặc định thực tế vẫn full RT mọi entity); số cũ lúc bật vsync 120 Hz: compute dispatch particle ~0.003–0.004 ms/frame (GPU timestamp), MLP inference ~0.010 ms/batch 4 enemy (10 batch/s), 1280×720 ~120–121 FPS kể cả ray query + mesh shader + ghi đa luồng (120 frame: 0.990 s = 121.2 FPS; A/B 600 frame: mesh 5.002 s = 120.0 FPS vs legacy 4.996 s = 120.1 FPS; 3000 frame visual test: particle avg 0.004 ms, MLP avg 0.0094 ms, 25.078 s = 119.6 FPS); cửa sổ ghi song song trung bình ~0.33 ms/frame (gồm cả phần main thread record compute + TLAS) |
 | Điều khiển | `WASD` / phím mũi tên di chuyển player, `Space` bắn đạn, `Esc` thoát; tốc độ tính theo `dt` (giây) |
 | UI text | Step 17 (Mở rộng 21): HUD bằng bitmap font atlas (`textures/font_atlas.png`, bindless slot 4, push constant 112 byte) — `HP`, `TIME`, `YOU WIN` / `YOU LOSE`, dòng gợi ý phím |
 | Âm thanh | Step 18 (Mở rộng 22): miniaudio + SFX tổng hợp bằng code, `ma_device` 44100 Hz stereo, pool 8 voice one-shot; `audio_init()`/`audio_shutdown()` nối vào `initVulkan()`/`cleanup()`; các tiếng chỉ phát khi có sự kiện thật (đạn trúng, enemy chết/hồi sinh, player trúng đòn, thắng/thua); tắt bằng `--no-audio` |
@@ -119,21 +119,21 @@ vulkan_and_game/
 ├── .gitattributes          # bắt buộc CRLF cho *.bat (LF làm cmd.exe không tìm được label)
 ├── shaders/
 │   ├── sprite.vert         # vertex input (pos/color/uv) + camera UBO (viewProj + light) + push constant; xuất world pos cho ray query
-│   ├── sprite.frag         # sample textures[textureIndex] (bindless), tint FSM, ray query 1 tia/pixel tới đèn (bóng + chiếu sáng 2D)
+│   ├── sprite.frag         # sample textures[textureIndex] (bindless), tint FSM, ray query tới đèn (bóng + chiếu sáng 2D), N tia/pixel theo --rt-samples (mặc định 4)
 │   ├── background.vert     # full-screen triangle, unproject NDC → world XY trên mặt phẳng z = 0
-│   ├── background.frag     # sàn ray-traced: 1 shadow ray/pixel tới đèn qua TLAS, vẽ vùng sáng + bóng đổ
-│   ├── particle.comp       # compute: cập nhật pos/vel cho 16384 particle trong SSBO (hút về player, nổ khi Attack, dội biên)
+│   ├── background.frag     # sàn ray-traced: N shadow ray/pixel (--rt-samples) tới đèn qua TLAS, vẽ vùng sáng + bóng đổ; reflection RT (glossy blur) khi --reflections
+│   ├── particle.comp       # compute: cập nhật pos/vel cho particleCount particle (--particle-count, mặc định 16384) trong SSBO (hút về player, nổ khi Attack, dội biên)
 │   ├── particle.vert       # legacy fallback (--legacy-particles): instanced quad đọc particle SSBO qua gl_InstanceIndex, nhân camera.viewProj
-│   ├── particle.task       # task shader (VK_EXT_mesh_shader): 1 task workgroup, EmitMeshTasksEXT(256,1,1), task payload = particleCount
+│   ├── particle.task       # task shader (VK_EXT_mesh_shader): 1 task workgroup, EmitMeshTasksEXT(workgroupCount,1,1) theo push constant, task payload = particleCount
 │   ├── particle.mesh       # mesh shader: 64 invocation/workgroup, mỗi invocation 1 particle từ SSBO → 4 đỉnh + 2 tam giác (max_vertices=256, max_primitives=128)
 │   ├── particle.frag       # đĩa sáng mềm thủ tục (không cần texture), additive blend
 │   ├── mlp.comp            # compute: MLP 8 → 24 → 16 → 4 (ReLU + softmax), 1 invocation/enemy, đọc weights SSBO + IO SSBO, ~10 Hz
-│   ├── entity_update.comp  # Step 9: simulate 4096 decorative entity (pos/vel/rot/rotSpeed/scale/textureIndex/flags)
-│   ├── entity_cull.comp    # Step 9: cull visible + write indirect args {ceil(visible/64),1,1}
-│   ├── write_tlas_instances.comp # Step 9: write 4102 VkAccelerationStructureInstanceKHR into TLAS instance buffer
+│   ├── entity_update.comp  # Step 9: simulate entityCount decorative entity (--entity-count, mặc định 4096) (pos/vel/rot/rotSpeed/scale/textureIndex/flags)
+│   ├── entity_cull.comp    # Step 9/12: cull visible + indirect args {ceil(visible/64),1,1} + chọn ngưỡng RT LOD top-K (radix select 4 pass) ghi vào args.rtThresholdBits
+│   ├── write_tlas_instances.comp # Step 9: write 6 + entityCount VkAccelerationStructureInstanceKHR (mặc định 4102) into TLAS instance buffer
 │   ├── entity.task         # Step 9: 1 task workgroup/batch (64 entity), defensive EmitMeshTasksEXT(0/1)
-│   ├── entity.mesh         # Step 9: 64 invocation/workgroup, 1 entity → 4 đỉnh + 2 tam giác, bindless texture + hue tint
-│   └── entity.frag         # Step 9: clone sprite.frag (bindless + tint + 1 ray query/pixel)
+│   ├── entity.mesh         # Step 9/12: 64 invocation/workgroup, 1 entity → 4 đỉnh + 2 tam giác, bindless texture + hue tint + screen-space area (px²) + RT LOD threshold từ args
+│   └── entity.frag         # Step 9/12: bindless + tint; full ray query nếu entity đạt LOD và pixel không bị decimate, còn lại dome+ambient fallback
 ├── textures/
 │   ├── player.png          # badge "V VULKAN" 512×512 RGBA — player (bindless slot 0)
 │   ├── enemy_idle.png      # badge "GUARD" vuông bo góc, xám trung tính — enemy Idle/Patrol (slot 1)
@@ -145,7 +145,7 @@ vulkan_and_game/
 │   ├── generate_textures.py # script Pillow tạo 4 texture bindless
 │   ├── generate_sprite.py   # script Pillow tạo sprite.png (Mở rộng 3)
 │   ├── generate_font.py     # Step 17: script Pillow tạo textures/font_atlas.png
-│   └── train_enemy_mlp.py   # train offline MLP enemy bằng numpy (seed 0xC0FFEE) → 684 trọng số để nhúng vào C++
+│   └── train_enemy_mlp.py   # train offline MLP enemy bằng numpy (seed 0xC0FFEE) → 684 trọng số, xuất tools/enemy_mlp_weights.txt (file sinh ra, không nằm trong repo) để chép vào kMlpWeights trong src/main.cpp
 ├── third_party/
 │   ├── stb_image.h         # load PNG/JPG (public domain)
 │   └── miniaudio.h         # Step 18: audio single-header (public domain / MIT0)
@@ -187,9 +187,9 @@ run.bat --rt-samples 4           :: số tia bóng mỗi pixel RT: 1 (baseline A
 run.bat --reflections            :: bật phản chiếu RT trên sàn z = 0 (background.frag)
 run.bat --entity-count 16384     :: số entity trang trí GPU-driven (bội số 64, mặc định 4096)
 run.bat --particle-count 65536   :: số particle (bội số 64, mặc định 16384)
-run.bat --rt-entity-lod 512      :: max entity decorative full RT (0 = all, mặc định 512)
-run.bat --rt-lod-threshold 0     :: ngưỡng screen-area pixel^2 (0 = count-based)
-run.bat --rt-decimation 1        :: pixel decimation decorative (1,2,4,8,16)
+run.bat --rt-entity-lod 512      :: top-512 entity decorative visible được full RT theo screen-space area (0 = tất cả, mặc định 512)
+run.bat --rt-lod-threshold 0     :: ngưỡng screen-area pixel^2 do CPU đặt (0 = GPU tự chọn top-K; > 0 ghi đè số lượng)
+run.bat --rt-decimation 1        :: chỉ pixel có x%N==0 và y%N==0 của entity decorative chạy ray query (1,2,4,8,16)
 run.bat --descriptor-buffer     :: bật VK_EXT_descriptor_buffer (extension + feature; chưa dùng API - xem Mở rộng 17)
 run.bat --reflection-decimation 2 :: giảm mật độ tia phản chiếu sàn: 1 (mặc định), 2 (checkerboard), 4 (2x2 block)
 run.bat --survive-time 5         :: rút ngắn mốc thắng để test win nhanh (mặc định 60 s); các cờ gameplay xem bảng cờ
@@ -286,7 +286,7 @@ cmake --build build
 
 | Cờ | Tham số | Mặc định | Tác dụng |
 |---|---|---|---|
-| `--frames N` | số frame | 0 (chạy liên tục) | Chạy N frame rồi tự thoát (smoke test, đo đạc); 0 = chạy tới khi đóng cửa sổ |
+| `--frames N` | số nguyên 0..1000000000 | 0 (chạy liên tục) | Chạy N frame rồi tự thoát (smoke test, đo đạc); 0 = chạy tới khi đóng cửa sổ; giá trị âm / không phải số nguyên / vượt giới hạn → báo lỗi và exit 1 |
 | `--fsm` | — | MLP bật | Tắt MLP, dùng FSM C++ thuần cho quyết định của enemy |
 | `--legacy-particles` | — | task + mesh | Vẽ particle bằng `particle.vert` instanced thay vì mesh shader (A/B, fallback) |
 | `--no-vsync` | — | FIFO | Tắt vsync, dùng MAILBOX (ưu tiên) hoặc IMMEDIATE |
@@ -296,9 +296,9 @@ cmake --build build
 | `--reflections` | — | tắt | Bật phản chiếu RT trên sàn `z = 0` |
 | `--entity-count K` | bội số 64, ≤ 262144 | 4096 | Số decorative entity GPU-driven |
 | `--particle-count P` | bội số 64, ≤ 1048576 | 16384 | Số particle mô phỏng bằng compute |
-| `--rt-entity-lod K` | 0..262144 | 512 | Số decorative entity tối đa được full RT (0 = tất cả) |
-| `--rt-lod-threshold F` | float ≥ 0 (px²) | 0 | Ngưỡng screen-area để full RT (0 = theo số lượng) |
-| `--rt-decimation N` | lũy thừa 2, 1..16 | 1 | Pixel decimation cho RT của decorative entity |
+| `--rt-entity-lod K` | 0..262144 | 512 | Top-K decorative entity **visible** (theo screen-space area, GPU chọn bằng radix select) được full RT; 0 = tất cả (khi `--rt-lod-threshold` = 0) |
+| `--rt-lod-threshold F` | float hữu hạn ≥ 0 (px²) | 0 | Ngưỡng screen-area do CPU đặt; > 0 ghi đè top-K (entity có `screenArea ≥ F` full RT); 0 = theo số lượng |
+| `--rt-decimation N` | lũy thừa 2, 1..16 | 1 | Decimation RT cho decorative entity: chỉ pixel có `x % N == 0` và `y % N == 0` chạy ray query, pixel khác dùng dome+ambient; độc lập với LOD gate |
 | `--descriptor-buffer` | — | tắt | (experimental) Bật `VK_EXT_descriptor_buffer` (extension + feature; usage deferred) |
 | `--reflection-decimation N` | 1 / 2 / 4 | 1 | Giảm mật độ tia phản chiếu sàn: 1 = full, 2 = checkerboard (50%), 4 = 2×2 block (25%) |
 | `--player-hp N` | 1..10 | 3 | HP của player |
@@ -311,6 +311,10 @@ cmake --build build
 | `--survive-time S` | 1..300 s | 60 | Sống sót đủ lâu để thắng |
 | `--no-audio` | — | tắt | (Step 18) Tắt hoàn toàn âm thanh: không mở thiết bị audio, `audio_play()` trở thành no-op |
 | `--help`, `-h` | — | — | In các tuỳ chọn |
+
+Ghi chú: các cờ số nguyên chỉ nhận chữ số thập phân (không dấu âm, không phần thập phân); các cờ float
+từ chối `NaN`/`Inf` và giá trị ngoài khoảng cho phép. Cờ sai/thiếu giá trị in thông báo ra `stderr` và
+trả mã thoát 1.
 
 ---
 
@@ -2376,13 +2380,13 @@ Bước này nâng ray tracing từ 1 tia bóng/pixel cố định thành **bón
 
 - **GPU timestamps** (`VK_QUERY_TYPE_TIMESTAMP`, query pool 30 query = 2 slot × 7 stage × 2 + 2 MLP): `particle_compute`, `entity_update`, `entity_cull`, `write_tlas_instances`, `tlas_build`, `fragment_rt`, `mesh_rt`.
   - `fragment_rt` và `mesh_rt` cùng bọc render pass (2 worker secondary ghi timestamp ở 2 stage khác nhau), có giá trị bằng nhau; **GPU total chỉ cộng `max(fragment_rt, mesh_rt)` một lần** để không đếm đúp render pass.
-  - Mỗi 60 frame in `[Step 9] frame N: ... | GPU total=... ms | visible=.../K, TLAS=... instances, rt=... shadow ray(s)/pixel (+ floor reflections), FPS=...` (FPS ở đây là wall FPS trung bình từ đầu tới frame đó).
+  - Mỗi 60 frame in `[Step 9] frame N: ... | GPU total=... ms | visible=.../K, TLAS=... instances (... gameplay + ... decorative), RT LOD K=... cpuThreshold=... px^2 gpuThreshold=... px^2, rt=... shadow ray(s)/pixel (+ floor reflections), FPS=...` (FPS ở đây là wall FPS trung bình từ đầu tới frame đó; `gpuThreshold` đọc từ `EntityDrawArgs.rtThresholdBits`).
 - **CPU phases** đo bằng `steady_clock` mỗi frame: `setup` (poll MLP + updateGame + submit MLP + collect timestamp slot + camera UBO + upload 6 gameplay entity), `fence_wait`, `acquire`, `record` (primary + chờ 2 worker; log thêm workers avg), `submit`, `present` (gồm cả resize recreate), `frame` (toàn bộ vòng lặp).
-  - Mỗi 60 frame in `[Step 11 CPU] frame N: CPU frame=... ms (setup=..., fence_wait=..., acquire=..., record=... [workers avg=...], submit=..., present=...), window ... FPS (wall)`.
+  - Mỗi 60 frame in `[Step 11 CPU] frame N: CPU frame=... ms (work: setup=..., record=... [workers avg=...], submit=...; waits: fence_wait=..., acquire=..., present=...), window ... FPS (wall)`.
   - Khi thoát in `Step 11 CPU profile summary`:
-    - `CPU frame avg = setup + fence_wait + acquire + record + submit + present`, `CPU non-present = frame - present`, `wall FPS`.
+    - `CPU frame avg = work (setup + record + submit) + waits (fence_wait + acquire + present)`, `wall FPS`; `work` là thời gian CPU thực sự làm việc, `waits` là các lần block chờ (fence slot, swapchain image, present queue).
     - `GPU total avg = compute stages + render pass (max(fragment_rt, mesh_rt))`.
-    - Kết luận bottleneck: **vsync-paced** nếu không có `--no-vsync`; có `--no-vsync` thì **GPU-bound** khi `GPU total > 1.15 × CPU non-present`, **CPU-bound** khi ngược lại và **balanced** nếu trong ±15%. Khi GPU-bound, `present` phình ra là **back-pressure** của swapchain chờ GPU; khi CPU-bound, headroom bị giới hạn bởi đường record/submit/acquire + present. Verdict được in kèm giải thích trong log.
+    - Kết luận bottleneck: **vsync-paced** nếu không có `--no-vsync`; có `--no-vsync` thì **GPU-bound** khi `GPU total > 1.15 × CPU work`, **CPU-bound** khi `CPU work > 1.15 × GPU total`, còn lại **balanced**. Khi GPU-bound, `present`/`acquire` phình ra là **back-pressure** của swapchain chờ GPU; verdict in kèm phase work lớn nhất và `acquire`. (Trước 2026-12-31 profiler dùng `CPU non-present = frame - present`, gộp cả `fence_wait` + `acquire` vào CPU; bảng §7 bên dưới giữ nguyên cột đó theo cách tính cũ.)
 
 #### 7. Kết quả đo (RX 7600, 1280×720, `--no-vsync`, 180 frame mỗi run)
 
@@ -2416,6 +2420,8 @@ Thành phần GPU/CPU tiêu biểu (4096 entity, 16384 particle):
 **Giải thích headroom `--no-vsync`**: baseline Step 10 (1 tia/pixel) đạt ~1106–1219 FPS và bị giới hạn bởi đường CPU present (0.55–0.70 ms) trong khi GPU chỉ ~0.42 ms. Sau Step 11, ở mặc định 4 tia bóng + 4096 entity, GPU render pass 2.775 ms > CPU non-present 0.866 ms → **GPU-bound**; `vkQueuePresentKHR` 2.515 ms chủ yếu là chờ swapchain/GPU chứ không phải CPU chậm. Chỉ khi hạ `--rt-samples 1` (GPU 0.707 ms) thì GPU và CPU non-present (0.701 ms) cân bằng (~859 FPS) — lúc này giới hạn là tổng hợp của render pass 0.689 ms và đường record/submit/acquire (~0.70 ms). Muốn tăng FPS hơn nữa phải giảm chi phí fragment RT (số tia, độ phủ entity, resolution) hoặc giảm chi phí record/CPU; tăng tốc riêng `present` không giải quyết được vì present đang chờ GPU.
 
 **So sánh vsync (FIFO, `--frames 120`, mặc định)**: 119.9 FPS (khóa vsync ~120 Hz), GPU tổng 5.069 ms, CPU frame 8.284 ms = non-present 7.028 ms (acquire 5.990 ms chờ vsync) + present 1.256 ms → **vsync-paced**; `--reflections`: 118.8 FPS, GPU 4.921 ms.
+
+**Đo lại profiler sau 2026-12-31** (`--frames 120 --no-vsync --no-audio --verbose`, 4096 entity, RT LOD mặc định top-512): `CPU frame avg 2.539 ms = work 0.849 ms (setup 0.079, record 0.658 [workers 0.292], submit 0.113) + waits 1.665 ms (fence_wait 0.101, acquire 0.087, present 1.478); wall 392.2 FPS`; `GPU total avg 1.863 ms = compute stages 0.059 + render pass 1.804 ms`; verdict **GPU-bound** (`GPU total` 1.863 ms > `CPU work` 0.849 ms), `present` 1.478 ms là back-pressure. Với vsync (`--frames 30 --no-audio`): `CPU frame avg 8.256 ms = work 1.319 ms + waits 6.902 ms (fence_wait 0.355, acquire 4.984 chờ vsync, present 1.562)`, 117.1 FPS, verdict **vsync-paced**; CPU work thực ~1.3 ms nhỏ hơn nhiều so với `non-present` cũ.
 
 #### 8. Kiểm chứng
 
@@ -2452,19 +2458,20 @@ Bước này giải quyết bottleneck RT ở số lượng entity lớn (65536 
 
 #### 1. Chiến lược RT LOD (Screen-space area ranking)
 
-- **`entity.mesh`** tính screen-space area cho mỗi entity: `scale² × |proj[0][0] × proj[1][1|]` (pixels²), truyền xuống `entity.frag` qua `fragScreenArea` (location 6).
-- **`entity.frag`** quyết định `useFullRT` dựa trên push constants:
-  - `--rt-entity-lod K` (mặc định **512**): số decorative entity tối đa được full RT. `K = 0` → tất cả entity full RT.
-  - `--rt-lod-threshold F` (mặc định **0** = count-based): ngưỡng screen-area (pixels²). `F > 0` → entity có `screenArea ≥ F` được full RT.
-  - **Count-based fallback** (threshold = 0): entity có `screenArea < 16 px²` (≈ 4×4 pixel) tự động LOD.
-- **Gameplay entities** (6 entity chính: player, 4 enemies, object) **luôn full RT** (không bị LOD).
-- **TLAS** vẫn chứa `6 + K` instance → background.frag reflection rays vẫn chạm được tất cả entity.
+- **Gameplay entities** (player, 4 enemy, object) do sprite pipeline vẽ và **luôn full RT** (không đi qua `entity.frag`).
+- **Entity decorative** đi pipeline `entity.task → entity.mesh → entity.frag`:
+  - **`entity_cull.comp`** (1 workgroup × 256) cull entity visible theo bounds, ghi visible list + indirect args; nếu `--rt-lod-threshold` = 0 và `--rt-entity-lod K` > 0 và số visible > K thì chọn **ngưỡng area của entity lớn thứ K** bằng **radix select 4 pass** (8 bit/pass, histogram 256 bin trong shared memory; float không âm sắp thứ tự như uint) rồi ghi float bits vào `EntityDrawArgs.rtThresholdBits` (offset 16, binding 6).
+  - **`entity.mesh`** tính đúng screen-space area (pixels²) cho từng entity: `area = scale² × |det(viewProj.xy)| × (W/2) × (H/2) / w²` với `w = clip.w` tại tâm entity (cùng công thức với `entity_cull.comp`; `W, H` lấy từ push constant 24 byte theo viewport thực tế nên đúng cả khi resize), truyền `fragScreenArea` (location 6) và `fragLodThreshold` (location 7, đọc từ `args.rtThresholdBits`) xuống `entity.frag`.
+  - **`entity.frag`** quyết định `useFullRT = passesLod && !decimated`:
+    - `--rt-lod-threshold F` (mặc định **0**): `F > 0` → ngưỡng pixels² do CPU đặt, **ghi đè** `--rt-entity-lod`; entity có `screenArea ≥ F` được full RT.
+    - `F = 0` (count-based): dùng `gpuThreshold` do `entity_cull.comp` ghi; `K = 0` hoặc `visible ≤ K` → ngưỡng 0 → **tất cả** visible entity full RT; ngược lại đúng **top-K visible** theo area được full RT (hòa area có thể làm số entity pass ≥ K).
+    - `K = 0` và `F = 0` → tắt LOD, mọi entity full RT.
+  - **TLAS** vẫn chứa `6 + K` instance (entity decorative vẫn nằm trong TLAS) → background.frag reflection rays vẫn chạm được tất cả entity.
 
 #### 2. Pixel decimation (`--rt-decimation N`)
 
-- Giảm tần suất ray query cho decorative entity: chỉ 1 pixel trong mỗi khối `N×N` chạy RT, các pixel khác dùng giá trị láng giềng (implicit qua shader logic).
-- `N` phải là lũy thừa của 2: **1, 2, 4, 8, 16** (mặc định **1** = không decimation).
-- Chỉ áp dụng cho decorative entity đã pass LOD check; gameplay entities không bị decimation.
+- `--rt-decimation N` (mặc định **1**): trong số pixel của entity decorative **đã pass LOD**, chỉ pixel có `x % N == 0 && y % N == 0` (block `N×N` thẳng hàng màn hình) chạy ray query; `N²−1` pixel còn lại trong mỗi block dùng **dome+ambient fallback** (không lấy giá trị pixel láng giềng). Decimation độc lập với LOD gate (vẫn áp dụng khi `--rt-entity-lod 0`).
+- `N` phải là lũy thừa của 2: **1, 2, 4, 8, 16**; gameplay entities (sprite pipeline) không bị decimation.
 
 #### 3. Fallback lighting (dome + ambient)
 
@@ -2483,11 +2490,13 @@ vec3 domeAmbientShade(...) {
 
 | Cờ | Mô tả | Mặc định |
 |---|---|---|
-| `--rt-entity-lod K` | Max decorative entity full RT (0 = all) | 512 |
-| `--rt-lod-threshold F` | Screen-area threshold (pixels²), 0 = count-based | 0 |
-| `--rt-decimation N` | Pixel decimation factor (1,2,4,8,16) | 1 |
+| `--rt-entity-lod K` | Top-K decorative entity visible full RT theo screen-space area (GPU radix select); 0 = tất cả | 512 |
+| `--rt-lod-threshold F` | Ngưỡng screen-area pixels² do CPU đặt; > 0 ghi đè top-K; 0 = count-based | 0 |
+| `--rt-decimation N` | Chỉ pixel `x%N==0 && y%N==0` chạy RT (1,2,4,8,16) | 1 |
 
 #### 5. Kết quả profiling (RX 7600, 1280×720, `--frames 60 --no-vsync`)
+
+> **Lưu ý (2026-12-31)**: bảng dưới đây đo trên bản Step 12 **đầu** (trước bản sửa ở §8): khi đó `F = 0` rơi về ngưỡng cứng `16 px²` nên với entity scale 0.035–0.065 (area ~160–555 px²) thực tế **mọi entity đều pass full RT**, còn `K` chưa được dùng để chọn top-K. Số đo của bản đã sửa nằm ở §8.
 
 ##### 65536 decorative entities
 
@@ -2517,6 +2526,8 @@ vec3 domeAmbientShade(...) {
 
 #### 6. Kiểm chứng
 
+> Các dòng dưới đo trên bản Step 12 đầu (trước bản sửa 2026-12-31); kiểm chứng bản sửa nằm ở §8.
+
 | Test | Kết quả |
 |---|---|
 | `build.bat` | 0 warning, 0 error |
@@ -2533,11 +2544,63 @@ vec3 domeAmbientShade(...) {
 
 #### 7. Pipeline / Resource mới hoặc thay đổi (Step 12)
 
-- **Push constants entity pipeline** (16 bytes): `rtEntityLod` (uint), `rtLodThreshold` (float), `rtDecimation` (uint), `frameIndex` (uint) — visible to task, mesh, frag.
-- **`entity.mesh` output mới**: `fragScreenArea` (location 6, flat float) — screen-space area pixels².
-- **`entity.frag` logic mới**: LOD decision (`useFullRT`), decimation grid check, dome+ambient fallback.
-- **Log khởi động**: in `[RT] ... LOD: max full-RT decorative = 512, screen-area threshold = 0 (count-based), decimation = 1x1`.
-- File sửa: `src/main.cpp`, `shaders/entity.mesh`, `shaders/entity.frag`, `README.md`.
+- **Push constants entity pipeline** (`EntityLodPushConstants`, 24 byte, visible task/mesh/frag): `rtEntityLod` (uint), `rtLodThreshold` (float), `rtDecimation` (uint), `viewportWidth` (float), `viewportHeight` (float), `reserved` (uint).
+- **Push constants `entity_cull.comp`** (`EntityCullPushConstants`, 32 byte): `bounds` (vec4) + `rtEntityLod`, `viewportWidth`, `viewportHeight`, `rtLodThresholdBits` (float bits). `entity_update.comp` và `write_tlas_instances.comp` vẫn đẩy block 16 byte của chúng; pipeline layout compute khai báo range 32 byte.
+- **`EntityDrawArgs`** (32 byte): offset 0 `{groupCountX,Y,Z}` cho `vkCmdDrawMeshTasksIndirectEXT`, offset 12 `visibleCount`, offset 16 `rtThresholdBits` (GPU ghi, mesh đọc).
+- **`entity.mesh` output mới**: `fragScreenArea` (location 6, flat float) — screen-space area pixels²; `fragLodThreshold` (location 7, flat float) — ngưỡng top-K GPU lấy từ args.
+- **`entity.frag` logic mới**: `lodEnabled = K > 0 || F > 0`; `lodThreshold = F > 0 ? F : fragLodThreshold`; `passesLod = !lodEnabled || fragScreenArea >= lodThreshold`; decimation `x%N==0 && y%N==0`; `useFullRT = passesLod && !decimated`; dome+ambient fallback.
+- **Descriptor set layout**: binding 0 (camera UBO) thêm stage `COMPUTE`; binding 6 (indirect args) thêm stage `MESH`.
+- **Log khởi động**: `[RT] ... LOD : max full-RT visible decorative = 512, screen-area threshold = 0 px^2 (count-based, GPU top-K radix select), decimation = 1x1`; mỗi 60 frame `[Step 9] frame` thêm `RT LOD K=... cpuThreshold=... px^2 gpuThreshold=... px^2`.
+- File sửa (bản gốc Step 12): `src/main.cpp`, `shaders/entity.mesh`, `shaders/entity.frag`, `README.md`; bản sửa 2026-12-31 thêm `shaders/entity_cull.comp`, `shaders/entity.task`, `shaders/background.frag`.
+
+#### 8. Sửa lỗi RT LOD / profiler / CLI (2026-12-31)
+
+**Lỗi đã sửa**
+- Bản đầu khi `F = 0` chỉ so `screenArea ≥ 16 px²` và không hề chọn top-K, nên `--rt-entity-lod K` gần như vô tác dụng (mọi entity decorative đều pass full RT); `entity.mesh` lại tính area sai (`scale² × |proj[0][0] × proj[1][1]|`, thiếu viewport, thiếu chia `w²`, thiếu determinant đầy đủ).
+- Bản sửa: area pixels² thật (cùng công thức ở `entity_cull.comp` và `entity.mesh`), `entity_cull.comp` chọn ngưỡng top-K bằng radix select 4 pass trên GPU và ghi vào `EntityDrawArgs.rtThresholdBits` (offset 16); `entity.mesh` đọc args (binding 6) và truyền `fragLodThreshold`; `entity.frag` dùng ngưỡng CPU nếu `F > 0`, ngược lại dùng ngưỡng GPU; decimation `x%N==0 && y%N==0` độc lập với LOD gate; pixel không đạt LOD hoặc bị decimate dùng dome+ambient fallback.
+- `shaders/background.frag`: bỏ các biến khai báo lại không dùng (`viewDir`, `mirrorDir`, `extraRays`, `reflectionSamples`, `gloss`) trong nhánh decimation reflection.
+- `src/main.cpp`: `--help` mô tả lại 3 cờ RT LOD; `--frames` chỉ nhận số nguyên 0..1000000000; các cờ float từ chối `NaN`/`Inf`; MLP không submit thêm sau khi `Won`/`Lost` (chỉ submit khi `Playing`); profiler tách `work`/`waits` (xem Mở rộng 14 §6).
+
+**Đo lại** (RX 7600, 1280×720, `--frames 240 --no-vsync --no-audio --verbose`, 2 lần chạy mỗi cấu hình; bảng là khoảng của 2 lần; `fragment_rt` lấy từ `Step 9 summary`, GPU total từ `Step 11 CPU profile summary`; 4096 entity có `gpuThreshold` mặc định 492.370 px², `--rt-entity-lod 1` cho 553.738 px², area của entity scale 0.035–0.065 là 160.6–554.7 px²):
+
+| Entity | Cấu hình | `gpuThreshold` (px²) | `fragment_rt` avg (ms) | GPU total (ms) | Wall FPS |
+|---:|---|---:|---:|---:|---:|
+| 4096 | mặc định (`K=512, F=0`) | 492.370 | 1.673–1.722 | 1.730–1.780 | 424–438 |
+| 4096 | `--rt-entity-lod 0` (full RT tất cả) | 0.000 | 2.664–2.936 | 2.679–2.953 | 275–302 |
+| 4096 | `--rt-entity-lod 0 --rt-lod-threshold 300` | 300.000 | 2.322–2.352 | 2.338–2.368 | 335 |
+| 4096 | `--rt-entity-lod 0 --rt-lod-threshold 600` (không entity nào pass) | 600.000 | 1.420–1.593 | 1.435–1.610 | 458–505 |
+| 4096 | `--rt-lod-threshold 600` (ghi đè K=512) | 600.000 | 1.427–1.544 | 1.443–1.560 | 461–470 |
+| 4096 | `--rt-entity-lod 0 --rt-decimation 2` | 0.000 | 2.522–2.564 | 2.538–2.579 | 313 |
+| 4096 | `--rt-entity-lod 0 --rt-decimation 4` | 0.000 | 2.197–2.282 | 2.211–2.299 | 341–356 |
+| 16384 | mặc định (`K=512, F=0`) | 538.022 | 2.315–2.506 | 2.445–2.634 | 300–326 |
+| 16384 | `--rt-entity-lod 0` | 0.000 | 6.004–6.047 | 6.037–6.078 | 144–147 |
+| 65536 | mặc định (`K=512, F=0`) | 550.021 | 4.245–4.437 | 4.708–4.896 | 178–183 |
+| 65536 | `--rt-entity-lod 0` | 0.000 | 18.257–18.409 | 18.352–18.502 | 51.4–51.7 |
+| 65536 | `--rt-entity-lod 0 --rt-lod-threshold 600` | 600.000 | 2.941–3.017 | 3.040–3.115 | 265–270 |
+| 65536 | `--rt-decimation 2` (K mặc định) | 550.021 | 4.297–4.387 | 4.783–4.849 | 180 |
+
+- Top-512 giảm render pass ~35% ở 4096 entity (1.73 vs 2.68–2.95 ms), ~2.4× ở 16384 (2.45–2.63 vs 6.04–6.08 ms) và ~3.8–3.9× ở 65536 (4.7–4.9 vs 18.35–18.50 ms) so với full RT mọi entity.
+- `--rt-decimation` chỉ có tác dụng trên các pixel thực sự chạy RT: ở 4096 entity với `K=0` (mọi entity pass), `N=4` giảm `fragment_rt` ~17% (2.66–2.94 → 2.20–2.28 ms); với `K=512` mặc định, phần lớn pixel của top-512 entity vẫn chạy nên lợi ích nhỏ (65536 entity: 4.25–4.44 → 4.30–4.39 ms, trong nhiễu).
+- Số đo 65536 entity dao động mạnh giữa các phiên do clock/power GPU (các lần chạy đơn trước đó cho 135–228 FPS), nên chỉ so sánh trong cùng bảng/phiên.
+
+**Kiểm chứng bản sửa**
+
+| Test | Kết quả |
+|---|---|
+| `build.bat` (Debug, MSYS2) | OK, 0 warning, 0 error |
+| `game_logic_test` | 82/82 checks passed, 0 FAILED |
+| `--frames 120 --no-vsync --no-audio --verbose` | exit 0, 0 dòng lỗi validation; mặc định `gpuThreshold=492.370`; `[Step 11 CPU]`/summary in `work` + `waits`; verdict GPU-bound |
+| `--rt-entity-lod 0` | `gpuThreshold=0.000` → full RT mọi entity |
+| `--rt-entity-lod 1` | `gpuThreshold=553.738` (đúng top-1, area max 554.7) |
+| `--rt-entity-lod 0 --rt-lod-threshold 600` | `gpuThreshold=600.000`, không entity nào pass LOD |
+| `--rt-entity-lod 100000 --entity-count 64` (visible 64 ≤ K) | `gpuThreshold=0.000` → tất cả pass |
+| `--rt-decimation 16 --entity-count 64` | exit 0, 0 validation |
+| `--frames 60 --no-vsync` (audio bật) | exit 0, `Audio: miniaudio playback device started`, 0 validation, ~379 FPS |
+| `--frames 30 --no-audio` (vsync FIFO) | exit 0, 117.1 FPS, verdict vsync-paced, 0 validation |
+| `--frames 30 --fsm --legacy-particles --reflections --rt-samples 8 --reflection-decimation 4 --descriptor-buffer --tlas-rebuild --no-vsync --no-audio` | exit 0, 0 validation |
+| Win test `--frames 600 --no-vsync --no-audio --verbose --survive-time 1` | `[Game] WON - Survived 1 seconds!` đúng 1 lần; MLP summary 10 dispatch / 40 decision (4/batch), không submit MLP sau khi thắng; exit 0, 0 validation |
+| Cờ sai: `--frames -1/abc/1.5/1000000001`, `--frames` thiếu giá trị, `--rt-lod-threshold nan/inf/-1`, `--survive-time nan`, `--invuln-time nan`, `--bullet-speed inf` | tất cả exit 1 kèm thông báo lỗi; `--help` exit 0 |
+| Idle 3600 frame (`--frames 3600 --no-vsync --no-audio --verbose --entity-count 64 --particle-count 64`) | không có `[Combat]`/`LOST`: enemy chỉ Idle/Patrol (192 decision, agreement FSM 190/192); khoảng cách nhỏ nhất tới player ~1.057–1.074 > `detectRadius = 1.0` |
 
 ---
 
@@ -2552,6 +2615,7 @@ Bước này thêm **block sub-allocator** (header-only `src/sub_allocator.h`) v
 - **API** (`src/sub_allocator.h`): `SubAllocator::init(device, physicalDevice)`, `SubAllocator::allocate(const VkMemoryRequirements& reqs, SubAllocation& out)` (trả `{memory, offset, blockIndex}`), `SubAllocator::free(offset, size, blockIndex)`, `SubAllocator::destroy()`.
 - **Tích hợp**: `createBuffer()` dùng sub-allocator cho pure device-local buffer (không `HOST_VISIBLE`); fallback `vkAllocateMemory` cho buffer khác.
 - **Leak check**: `destroy()` log tổng allocated / individual frees / remaining freed with blocks để đối chiếu.
+- **Lưu ý (2026-12-31)**: trong luồng chạy hiện tại mọi buffer device-local được giữ tới `cleanup()` nên `main.cpp` chưa gọi `free()` lần nào (log `individual frees 0 B`); free-list/coalesce trong header đã có code nhưng chưa được kích hoạt thực tế — chỉ chạy khi có buffer giải phóng giữa chừng.
 
 #### 2. VK_EXT_memory_budget
 - Probe lúc `initVulkan()` sau `vkCreateDevice`; nếu extension có thì `g_memBudgetAvailable = true`.
@@ -2569,7 +2633,7 @@ Bước này thêm **block sub-allocator** (header-only `src/sub_allocator.h`) v
 #### 4. File mới/thay đổi (Step 13a)
 - **Mới**: `src/sub_allocator.h` (header-only block sub-allocator)
 - **Sửa**: `src/main.cpp` (global `g_subAlloc`, `g_memBudgetAvailable`, `logMemoryBudgetStatic`, tích hợp vào `createBuffer`/`initVulkan`/`cleanup`/`mainLoop`)
-- **Sửa**: `README.md` (nội dung này)
+- **Sửa**: `DEVLOG.md` (nội dung này)
 
 ---
 
@@ -2599,7 +2663,7 @@ Bước này thêm:
 
 #### 4. File mới/thay đổi (Step 13b partial)
 - **Sửa**: `src/main.cpp` (flag `--descriptor-buffer`, `useDescriptorBuffer_`, enable extension/feature, worker balance detection trong `waitForRecordingWorkers`)
-- **Sửa**: `README.md` (nội dung này)
+- **Sửa**: `DEVLOG.md` (nội dung này)
 
 ---
 
@@ -2650,7 +2714,7 @@ Bước này chuyển đổi toàn bộ pipeline từ render pass truyền thố
 
 #### 6. File mới/thay đổi (Step 14)
 - **Sửa**: `src/main.cpp` (probe Vulkan 1.3 features, dynamic rendering, synchronization2, helper `cmdPipelineBarrier2`, chuyển đổi 15+ barriers, render loop, secondary command buffer inheritance)
-- **Sửa**: `README.md` (nội dung này)
+- **Sửa**: `DEVLOG.md` (nội dung này)
 
 ---
 
@@ -2711,7 +2775,7 @@ Bước này thêm **reflection decimation** cho phản chiếu sàn (floor refl
 #### 6. File mới/thay đổi (Step 15)
 - **Sửa**: `src/main.cpp` (flag `--reflection-decimation`, UBO `reflParams`, probe + log)
 - **Sửa**: `shaders/background.frag` (decimation logic checkerboard/block, fallback)
-- **Sửa**: `README.md` (nội dung này)
+- **Sửa**: `DEVLOG.md` (nội dung này)
 
 ---
 
@@ -2758,6 +2822,9 @@ Bước này biến demo di chuyển thành một vòng chơi có luật hẳn h
 Tất cả cờ gameplay đều có trong `--help`.
 
 #### 5. Kết quả kiểm chứng (đo lại trên bản Step 16b)
+
+> **Lưu ý (2026-12-31)**: các dòng **Live** bên dưới được đo với input tương tác (bắn / di chuyển player lại gần enemy). Chạy headless đứng yên không input thì enemy chỉ ở `Idle`/`Patrol` (khoảng cách nhỏ nhất tới player ~1.057–1.074 > `detectRadius = 1.0`, xem kiểm chứng ở Mở rộng 15 §8) nên không có `[Combat]`/`LOST` — đúng logic, không phải lỗi; nhánh thua được kiểm tra độc lập trong `tests/game_logic_test.cpp` và bằng thắng test headless.
+
 | Test | Kết quả |
 |---|---|
 | Clean build từ đầu (Ninja, Debug, `-Wall -Wextra`) | 20/20 bước, **0 warning, 0 error** |
@@ -2800,7 +2867,7 @@ Tất cả cờ gameplay đều có trong `--help`.
 - **Sửa**: `shaders/write_tlas_instances.comp` (enemy `Dead`/`scale <= 0` ghi hộp nhỏ không suy biến ở `z = -100`, giữ nguyên số instance TLAS)
 - **Mới**: `tests/game_logic_test.cpp` (82 check logic thuần C++: bullet pool/va chạm, `Dead` là FSM state thật, 1 timer hồi sinh, edge-trigger + `invulnTimer`, log contract, win/lose, `makeBulletEntity`) và `tests/README.md` (cách build/run standalone bằng g++ hoặc qua CMake)
 - **Sửa**: `CMakeLists.txt` (thêm `option(BUILD_GAME_LOGIC_TEST ... OFF)` + target `game_logic_test`; mặc định OFF nên `build.bat`/target `all` không đổi)
-- **Sửa**: `README.md` (nội dung này)
+- **Sửa**: `DEVLOG.md` (nội dung này)
 - **Dọn dẹp**: `a3ecc60` nối `--invuln-time` vào logic sát thương (`processEnemyPlayerDamage` nhận thêm `invulnTime`), `--help` liệt kê đủ 8 cờ gameplay, xử lý `EnemyState::Dead` trong switch tint, bỏ các barrier V1 còn sót từ Step 14; gỡ `vk_probe_step13.cpp/.exe` (file ignored) khỏi thư mục repo.
 - **Commit Step 16b**: `5f885ba` (bullet draw worker 1 + `--player-hp`/`--enemy-hp`), `a3069d7` (`Dead` là FSM/MLP state thật, 1 timer hồi sinh), `b983683` (edge-trigger, blink 8 Hz, bỏ `updateBullets` trùng, warning), `1c877ed` (TLAS không suy biến + README trung thực), `30bd44d` (test logic + CMake option)
 - **Ghi chú tag**: `step16-gameplay-hp-bullets-clean` (`cf79e05`) là **bản Step 16 ban đầu** — còn các lỗi được sửa ở Step 16b (bullet loop ngoài nhánh worker → validation error/crash, `--player-hp`/`--enemy-hp` bị bỏ qua, MLP hồi sinh enemy chết, `stateTime` cộng 2 lần, chưa edge-trigger, chưa blink, `updateBullets` gọi 2 lần, TLAS suy biến với enemy `Dead`, 6 warning trong `game.cpp`). Tag **`step16b-gameplay-fixed`** là bản đã sửa đầy đủ các lỗi đó.
@@ -2945,7 +3012,7 @@ Với VS2022, chọn workload **Desktop development with C++** trong Visual Stud
 | `Device does not support VK_KHR_ray_query ...` | Driver/GPU không expose RT extension hoặc feature `rayQuery`/`accelerationStructure`/`bufferDeviceAddress`; kiểm tra `vulkaninfo | findstr /i "ray_query acceleration_structure"` và cập nhật driver |
 | Log có `[MLP] ... FSM-fallback ...` (khi chạy `--verbose`) | Kết quả GPU không hợp lệ (NaN, tổng xác suất lệch 1, `action != argmax`), độ tự tin `conf < 0.34`, hoặc snapshot cũ (`state` đổi trong lúc chờ GPU). FSM C++ quyết định thay; xem `p=[...] conf=...` để biết lý do. Nếu lặp lại liên tục, kiểm tra layout `kMlpWeights` / `MlpEnemyIo` có khớp `mlp.comp` không |
 | Muốn chạy lại hành vi FSM thuần (bước 4–6) | `run.bat --fsm` (hoặc `.\build\vulkan_and_game.exe --fsm`): MLP không dispatch, `MLP summary: disabled ...` vẫn in khi thoát; log chuyển trạng thái `[FSM]` chỉ in khi thêm `--verbose` |
-| Train lại MLP / đổi kiến trúc | Sửa `tools/train_enemy_mlp.py` (kiến trúc, dữ liệu, target), chạy `python tools/train_enemy_mlp.py` → copy 684 số trong `tools/enemy_mlp_weights.txt` vào `kMlpWeights` (`src/main.cpp`, đúng thứ tự W1[24][8] neuron-major, b1[24], W2[16][24], b2[16], W3[4][16], b3[4]); nếu đổi kích thước layer phải sửa thêm hằng số + offset trong `mlp.comp` và `main.cpp` |
+| Train lại MLP / đổi kiến trúc | Sửa `tools/train_enemy_mlp.py` (kiến trúc, dữ liệu, target), chạy `python tools/train_enemy_mlp.py` → script sinh `tools/enemy_mlp_weights.txt` (file sinh ra, không nằm trong repo); copy 684 số trong đó vào `kMlpWeights` (`src/main.cpp`, đúng thứ tự W1[24][8] neuron-major, b1[24], W2[16][24], b2[16], W3[4][16], b3[4]); nếu đổi kích thước layer phải sửa thêm hằng số + offset trong `mlp.comp` và `main.cpp` |
 | `Asset not found: shaders/mlp.comp.spv` | Build lại bằng `build.bat` để CMake compile + copy `mlp.comp.spv` cạnh exe |
 | `Asset not found: shaders/particle.task.spv` / `particle.mesh.spv` | Build lại bằng `build.bat` để CMake compile + copy 2 shader mesh/task cạnh exe |
 | Validation ERROR `OpExecutionMode LocalSizeId is used but maintenance4 feature was not enabled` | glslc `--target-env=vulkan1.3` phát SPIR-V 1.6 `LocalSizeId` cho task/mesh; compile `particle.task`/`particle.mesh` bằng `--target-env=vulkan1.2` (SPIR-V 1.5, `OpExecutionMode LocalSize`) như `CMakeLists.txt` |

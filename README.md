@@ -53,6 +53,8 @@ Enemy đổi màu theo trạng thái: xám (Idle) → xanh dương (Patrol) → 
 | `--rt-samples 1/2/4/8` | Số tia bóng mỗi pixel (mặc định 4) |
 | `--reflections` | Bật phản chiếu RT trên sàn |
 | `--particle-count P` / `--entity-count K` | Số particle / entity trang trí |
+| `--rt-entity-lod K` / `--rt-lod-threshold F` | Top-K entity trang trí visible được full RT theo screen-space area (mặc định 512) / ngưỡng area px² do CPU đặt (ghi đè top-K) |
+| `--rt-decimation N` | Chỉ pixel `x%N==0 && y%N==0` của entity trang trí chạy ray query (1/2/4/8/16) |
 | `--legacy-particles` | Pipeline particle cũ (để A/B so sánh) |
 | `--no-audio` | Tắt âm thanh |
 
@@ -63,7 +65,7 @@ Bảng đầy đủ 20+ cờ: [DEVLOG.md — Bảng tổng hợp cờ dòng lệ
 ```
 ├── src/           # main.cpp (Vulkan + game loop), game.cpp/h (logic thuần C++), audio, sub_allocator
 ├── shaders/       # 16 shader GLSL: sprite, background RT, particle, mesh/task, MLP, entity GPU-driven
-├── textures/      # PNG do tools/ sinh ra (player, enemy, obstacle, font atlas)
+├── textures/      # PNG do tools/ sinh ra (player, enemy, obstacle, font atlas; sprite.png cũ không còn load)
 ├── tools/         # Python: sinh texture/sprite/font + train MLP enemy bằng numpy
 ├── tests/         # test logic game thuần C++ (82 check, không cần Vulkan/GPU)
 ├── third_party/   # stb_image, miniaudio (single-header)

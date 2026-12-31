@@ -3,8 +3,9 @@
 #extension GL_EXT_ray_query : enable
 
 // Step 9/12 (GPU-driven entities): fragment shader for GPU-driven decorative
-// entities. Implements RT LOD: full ray-traced shadows for top-N entities by
-// screen-space area (or above threshold), dome+ambient fallback for the rest.
+// entities. Implements RT LOD: full ray-traced shadows for the top-N visible
+// entities by screen-space area (or above a pixels^2 threshold), dome+ambient
+// fallback for the rest and for decimated pixels.
 // Per-entity data arrives from entity.mesh as per-vertex outputs.
 
 layout(location = 0) flat in vec4 fragTint;
@@ -13,7 +14,8 @@ layout(location = 2) in vec2 fragLocalPos;
 layout(location = 3) in vec2 fragWorldPos;
 layout(location = 4) flat in uint fragTextureIndex;
 layout(location = 5) flat in float fragRot;
-layout(location = 6) flat in float fragScreenArea;  // screen-space area in pixels^2
+layout(location = 6) flat in float fragScreenArea;    // screen-space area in pixels^2
+layout(location = 7) flat in float fragLodThreshold;  // GPU top-N threshold (pixels^2)
 
 layout(location = 0) out vec4 outColor;
 
@@ -26,12 +28,14 @@ layout(set = 0, binding = 0) uniform CameraUBO {
 layout(set = 0, binding = 1) uniform sampler2D textures[];
 layout(set = 0, binding = 3) uniform accelerationStructureEXT tlas;
 
-// Push constants for RT LOD (match entity.mesh).
+// Push constants for RT LOD (24 bytes, match entity.mesh / main.cpp).
 layout(push_constant) uniform EntityLodPush {
-    uint rtEntityLod;      // max decorative entities with full RT (0 = all)
-    float rtLodThreshold;  // screen-space area threshold (pixels^2), 0 = count-based
+    uint rtEntityLod;      // max visible decorative entities with full RT (0 = all)
+    float rtLodThreshold;  // screen-space area threshold (pixels^2), 0 = GPU count-based
     uint rtDecimation;     // pixel decimation factor (1, 2, 4, 8, 16)
-    uint frameIndex;       // current frame index
+    float viewportWidth;   // render target width in pixels (used by mesh)
+    float viewportHeight;  // render target height in pixels (used by mesh)
+    uint reserved;
 } lodPush;
 
 // Fixed per-pixel hash (no temporal noise): rotates the shadow sample set.
@@ -74,7 +78,8 @@ float entityShadowVisibility(vec2 originXY, vec2 lightCenter, float diskRadius,
     return visible / float(samples);
 }
 
-// Dome + ambient fallback lighting (no ray queries). Used for LOD'd entities.
+// Dome + ambient fallback lighting (no ray queries). Used for LOD'd and
+// decimated pixels of decorative entities.
 vec3 domeAmbientShade(vec2 localXY, vec3 toLightLocal, float lightDist,
                       float intensity, float facing) {
     const float falloff = 1.0 / (1.0 + 0.30 * lightDist * lightDist);
@@ -113,39 +118,26 @@ void main() {
     const float intensity = max(camera.light.z, 0.0);
 
     // ---- RT LOD decision ----------------------------------------------------
-    // Gameplay entities (instanceIndex < 6) always get full RT. For decorative
-    // entities we check screen-space area against threshold or count limit.
-    // Note: we don't have instanceIndex here, so we use screenArea as proxy.
-    // Entities with larger screenArea are more likely to be the "top N".
-    bool useFullRT = true;
-    if (lodPush.rtEntityLod > 0 || lodPush.rtLodThreshold > 0.0f) {
-        // Screen-space area in pixels^2 (passed from mesh shader).
-        const float screenArea = fragScreenArea;
+    // All entities in this pipeline are decorative (gameplay sprites use the
+    // sprite pipeline). A nonzero rtLodThreshold is a CPU pixels^2 threshold and
+    // takes precedence; otherwise rtEntityLod > 0 selects the top-K visible
+    // entities, and entity_cull.comp writes the K-th largest area into the
+    // indirect args -> fragLodThreshold (0.0 px^2 means every entity passes).
+    const bool lodEnabled = lodPush.rtEntityLod > 0u || lodPush.rtLodThreshold > 0.0f;
+    const float lodThreshold =
+        (lodPush.rtLodThreshold > 0.0f) ? lodPush.rtLodThreshold : fragLodThreshold;
+    const bool passesLod = !lodEnabled || fragScreenArea >= lodThreshold;
 
-        // Decimation: skip RT for some pixels in a regular grid pattern.
-        // Only applies to decorative entities that would otherwise use full RT.
-        bool decimated = false;
-        if (lodPush.rtDecimation > 1) {
-            uvec2 pix = uvec2(gl_FragCoord.xy);
-            if ((pix.x % lodPush.rtDecimation) != 0u ||
-                (pix.y % lodPush.rtDecimation) != 0u) {
-                decimated = true;
-            }
-        }
-
-        // Count-based LOD: if threshold is 0, use rtEntityLod as a soft limit.
-        // Since we can't do global sort in fragment shader, we approximate by
-        // comparing screenArea against a dynamic threshold. The CPU could update
-        // rtLodThreshold each frame based on the visible entities' area distribution.
-        // For now, if rtLodThreshold > 0, use it directly. Otherwise, entities
-        // with very small screenArea (< 16 px^2 ~ 4x4 pixels) get LOD'd.
-        float effectiveThreshold = lodPush.rtLodThreshold;
-        if (effectiveThreshold <= 0.0f) {
-            effectiveThreshold = 16.0f;  // ~4x4 pixel footprint
-        }
-
-        useFullRT = (screenArea >= effectiveThreshold) && !decimated;
+    // Pixel decimation: only the pixels with x % N == 0 and y % N == 0 of each
+    // N x N screen-aligned block run the RT ray queries; the other N^2 - 1
+    // pixels use the dome+ambient fallback.
+    bool decimated = false;
+    if (lodPush.rtDecimation > 1u) {
+        const uvec2 pix = uvec2(gl_FragCoord.xy);
+        decimated = (pix.x % lodPush.rtDecimation) != 0u ||
+                    (pix.y % lodPush.rtDecimation) != 0u;
     }
+    const bool useFullRT = passesLod && !decimated;
 
     // ---- Lighting: full RT shadows or dome+ambient fallback -----------------
     vec3 shade;

@@ -11,7 +11,15 @@
 // Layout of the args buffer (32 bytes): offset 0 = VkDrawMeshTasksIndirectCommandEXT
 // {groupCountX, groupCountY, groupCountZ} so vkCmdDrawMeshTasksIndirectEXT can
 // read it at offset 0; offset 12 = visibleCount (read by entity.task + copied to
-// a host-visible staging buffer for logging).
+// a host-visible staging buffer for logging); offset 16 = rtThresholdBits (float
+// bits of the RT LOD screen-area threshold in pixels^2, read by entity.mesh).
+//
+// Step 12 (RT LOD): when --rt-lod-threshold is 0 and --rt-entity-lod K > 0, this
+// shader also selects the K-th largest visible screen-space area with a 4-pass
+// radix select (8 bits/pass, non-negative floats sort monotonically as uint) and
+// stores that threshold in the args buffer. entity.mesh passes it to entity.frag
+// as fragLodThreshold, so the top-K visible decorative entities (by area) run the
+// full ray-traced shading while the rest use the dome+ambient fallback.
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
 struct EntityGPU {
@@ -25,23 +33,31 @@ struct EntityGPU {
     uint pad[7];
 };
 
+layout(set = 0, binding = 0) uniform CameraUBO {
+    mat4 viewProj;
+    vec4 light;     // xy = orbiting light, z = intensity, w = time
+    vec4 rtParams;  // x = rt samples, y = reflections, z = light disk radius, w = time
+} camera;
+
 layout(std430, set = 0, binding = 4) readonly buffer EntityBuffer {
     EntityGPU entities[];
 } entityBuffer;
 
-layout(std430, set = 0, binding = 5) writeonly buffer VisibleEntityBuffer {
+// Written during the cull pass and read back by the same workgroup for the RT LOD
+// radix select, so this binding is read-write (not writeonly).
+layout(std430, set = 0, binding = 5) buffer VisibleEntityBuffer {
     uint visibleIndices[];
 } visibleBuffer;
 
 struct EntityDrawArgs {
-    uint groupCountX;    // offset 0  (VkDrawMeshTasksIndirectCommandEXT.x)
-    uint groupCountY;    // offset 4  (VkDrawMeshTasksIndirectCommandEXT.y)
-    uint groupCountZ;    // offset 8  (VkDrawMeshTasksIndirectCommandEXT.z)
-    uint visibleCount;   // offset 12
-    uint pad0;           // offset 16
-    uint pad1;           // offset 20
-    uint pad2;           // offset 24
-    uint pad3;           // offset 28
+    uint groupCountX;     // offset 0  (VkDrawMeshTasksIndirectCommandEXT.x)
+    uint groupCountY;     // offset 4  (VkDrawMeshTasksIndirectCommandEXT.y)
+    uint groupCountZ;     // offset 8  (VkDrawMeshTasksIndirectCommandEXT.z)
+    uint visibleCount;    // offset 12
+    uint rtThresholdBits; // offset 16 (float bits: RT LOD area threshold in pixels^2)
+    uint pad1;            // offset 20
+    uint pad2;            // offset 24
+    uint pad3;            // offset 28
 };
 
 layout(std430, set = 0, binding = 6) buffer EntityIndirectBuffer {
@@ -50,9 +66,26 @@ layout(std430, set = 0, binding = 6) buffer EntityIndirectBuffer {
 
 layout(push_constant) uniform EntityCullPush {
     vec4 bounds;  // xy = view half width / half height
+    uvec4 lod;    // x = rtEntityLod (0 = all), y/z = viewport width/height in pixels,
+                  // w = floatBitsToUint(rtLodThreshold) (0 = count-based)
 } pc;
 
 shared uint sVisibleCount;
+shared uint sHistogram[256];
+shared uint sSelectedBin;
+shared uint sAboveCount;
+
+// Same pixels^2 screen-space area used by entity.mesh:
+//   area = scale^2 * |det(viewProj.xy)| * (W/2) * (H/2) / w^2
+// with w = clip.w at the entity centre (constant over the z = 0 quad for the
+// top-down camera). scale^2 is the world-space quad area (rotation-independent).
+float screenAreaPx(const EntityGPU e) {
+    const vec4 clip = camera.viewProj * vec4(e.pos, 0.0, 1.0);
+    const float w = max(abs(clip.w), 1e-4);
+    const float det = abs(camera.viewProj[0][0] * camera.viewProj[1][1] -
+                          camera.viewProj[1][0] * camera.viewProj[0][1]);
+    return e.scale * e.scale * det * (pc.lod.y * 0.5) * (pc.lod.z * 0.5) / (w * w);
+}
 
 void main() {
     const uint local = gl_LocalInvocationID.x;
@@ -74,15 +107,68 @@ void main() {
             visibleBuffer.visibleIndices[slot] = i;
         }
     }
+    // Make the visible-list writes from all invocations visible to the same
+    // workgroup before the radix select below reads them.
+    memoryBarrierBuffer();
     barrier();
 
+    const uint visible = min(sVisibleCount, count);
+    const uint rtLodCount = pc.lod.x;
+    const float cpuThreshold = uintBitsToFloat(pc.lod.w);
+
+    uint thresholdBits = pc.lod.w;
+    if (cpuThreshold <= 0.0) {
+        if (rtLodCount == 0u || visible <= rtLodCount) {
+            thresholdBits = 0u;  // 0.0 px^2: every visible entity passes the LOD check
+        } else {
+            // Select the rtLodCount-th largest area among visible entities.
+            // prefix holds the already-fixed high bytes; remaining is the rank
+            // within the current prefix bucket.
+            uint prefix = 0u;
+            uint remaining = rtLodCount;
+            for (uint pass = 0u; pass < 4u; ++pass) {
+                const uint shift = 24u - pass * 8u;
+                sHistogram[local] = 0u;
+                barrier();
+                for (uint j = local; j < visible; j += 256u) {
+                    const uint idx = visibleBuffer.visibleIndices[j];
+                    const uint bits = floatBitsToUint(screenAreaPx(entityBuffer.entities[idx]));
+                    if (pass > 0u) {
+                        const uint highShift = shift + 8u;
+                        if ((bits >> highShift) != (prefix >> highShift)) {
+                            continue;
+                        }
+                    }
+                    const uint bin = (bits >> shift) & 0xFFu;
+                    atomicAdd(sHistogram[bin], 1u);
+                }
+                barrier();
+                if (local == 0u) {
+                    uint above = 0u;
+                    for (int b = 255; b >= 0; --b) {
+                        const uint bucket = sHistogram[b];
+                        if (remaining <= above + bucket) {
+                            sSelectedBin = uint(b);
+                            sAboveCount = above;
+                            break;
+                        }
+                        above += bucket;
+                    }
+                }
+                barrier();
+                prefix |= sSelectedBin << shift;
+                remaining -= sAboveCount;
+            }
+            thresholdBits = prefix;
+        }
+    }
+
     if (local == 0u) {
-        const uint visible = min(sVisibleCount, count);
         indirectBuffer.args.groupCountX = (visible + 63u) / 64u;
         indirectBuffer.args.groupCountY = visible > 0u ? 1u : 0u;
         indirectBuffer.args.groupCountZ = visible > 0u ? 1u : 0u;
         indirectBuffer.args.visibleCount = visible;
-        indirectBuffer.args.pad0 = 0u;
+        indirectBuffer.args.rtThresholdBits = thresholdBits;
         indirectBuffer.args.pad1 = 0u;
         indirectBuffer.args.pad2 = 0u;
         indirectBuffer.args.pad3 = 0u;

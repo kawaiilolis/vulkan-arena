@@ -59,7 +59,8 @@
 //   * GPU-driven entities            -> runtime K decorative entities (--entity-count,
 //                                       default 4096): compute entity_update (SSBO
 //                                       simulation + bounce) -> entity_cull (screen bounds,
-//                                       atomic visible list + indirect args) -> task/mesh
+//                                       atomic visible list + indirect args + top-N RT LOD
+//                                       threshold by screen-space area) -> task/mesh
 //                                       shader indirect draw (64 entities/workgroup,
 //                                       bindless texture + hue tint)
 //   * GPU-written TLAS instances     -> write_tlas_instances.comp writes all 6 + K
@@ -84,6 +85,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -230,12 +232,12 @@ constexpr float kLightDiskRadius = 0.16f;       // world-space radius of the lig
 constexpr uint32_t kMaxReflectionBlurRays = 2;  // extra rays when --rt-samples is small
 
 // Step 12: RT LOD / decimation for decorative entities (mass scale optimization).
-constexpr uint32_t kDefaultRtEntityLod = 512;   // max decorative entities with full RT shading (0 = all)
-constexpr float kDefaultRtLodThreshold = 0.0f;  // screen-space area threshold (pixels^2); 0 = use count-based
-constexpr uint32_t kDefaultRtDecimation = 1;    // pixel decimation for decorative (1=full, 2=2x2 block, 4=4x4)
+constexpr uint32_t kDefaultRtEntityLod = 512;   // top-N visible decorative entities with full RT shading (0 = all)
+constexpr float kDefaultRtLodThreshold = 0.0f;  // CPU screen-space area threshold (pixels^2); 0 = GPU count-based top-N
+constexpr uint32_t kDefaultRtDecimation = 1;    // pixel decimation for decorative RT (1=every pixel, 2=1 of 4, 4=1 of 16)
 
 // Step 15: Reflection decimation (floor background reflections only).
-constexpr uint32_t kDefaultReflectionDecimation = 1;  // 1=full, 2=2x2 checkerboard, 4=4x4 block
+constexpr uint32_t kDefaultReflectionDecimation = 1;  // 1=full, 2=checkerboard (50%), 4=2x2 block (25%)
 
 // Step 13a: memory budget logging interval (frames).
 constexpr uint32_t kMemoryBudgetLogInterval = 60;
@@ -679,20 +681,24 @@ static_assert(offsetof(EntityGPU, flags) == 32, "EntityGPU::flags must be at off
 // Step 9: entity draw arguments stored in the indirect args buffer (32 bytes):
 // offset 0 = VkDrawMeshTasksIndirectCommandEXT {groupCountX, Y, Z} so the draw
 // reads it at offset 0; offset 12 = visibleCount (read by entity.task and copied
-// to a host-coherent staging buffer for logging).
+// to a host-coherent staging buffer for logging); offset 16 = rtThresholdBits
+// (float bits of the RT LOD screen-area threshold in pixels^2, written by
+// entity_cull.comp and read by entity.mesh).
 struct EntityDrawArgs {
-    uint32_t groupCountX;   // offset 0
-    uint32_t groupCountY;   // offset 4
-    uint32_t groupCountZ;   // offset 8
-    uint32_t visibleCount;  // offset 12
-    uint32_t pad0;          // offset 16
-    uint32_t pad1;          // offset 20
-    uint32_t pad2;          // offset 24
-    uint32_t pad3;          // offset 28
+    uint32_t groupCountX;     // offset 0
+    uint32_t groupCountY;     // offset 4
+    uint32_t groupCountZ;     // offset 8
+    uint32_t visibleCount;    // offset 12
+    uint32_t rtThresholdBits; // offset 16
+    uint32_t pad1;            // offset 20
+    uint32_t pad2;            // offset 24
+    uint32_t pad3;            // offset 28
 };
 static_assert(sizeof(EntityDrawArgs) == 32, "EntityDrawArgs must be 32 bytes");
 static_assert(offsetof(EntityDrawArgs, visibleCount) == 12,
               "visibleCount must be at offset 12");
+static_assert(offsetof(EntityDrawArgs, rtThresholdBits) == 16,
+              "rtThresholdBits must be at offset 16");
 static_assert(sizeof(VkDrawMeshTasksIndirectCommandEXT) == 12,
               "VkDrawMeshTasksIndirectCommandEXT must be 3 x uint32_t");
 static_assert(kEntityIndirectArgsOffset == 0, "indirect args offset must be 0");
@@ -704,9 +710,29 @@ struct EntityUpdatePushConstants {
 static_assert(sizeof(EntityUpdatePushConstants) == 16,
               "EntityUpdatePushConstants must be 16 bytes");
 struct EntityCullPushConstants {
-    Vec4 bounds;  // xy = view half width / half height
+    Vec4 bounds;             // xy = view half width / half height
+    uint32_t rtEntityLod;    // max visible decorative entities with full RT (0 = all)
+    uint32_t viewportWidth;  // render target width in pixels
+    uint32_t viewportHeight; // render target height in pixels
+    uint32_t rtLodThresholdBits;  // float bits: CPU threshold px^2 (0 = count-based)
 };
-static_assert(sizeof(EntityCullPushConstants) == 16, "EntityCullPushConstants must be 16 bytes");
+static_assert(sizeof(EntityCullPushConstants) == 32,
+              "EntityCullPushConstants must be 32 bytes");
+static_assert(offsetof(EntityCullPushConstants, rtEntityLod) == 16,
+              "rtEntityLod must be at offset 16");
+// Step 12: push constants for the entity task/mesh/fragment pipeline (24 bytes).
+struct EntityLodPushConstants {
+    uint32_t rtEntityLod;    // max visible decorative entities with full RT (0 = all)
+    float rtLodThreshold;    // screen-space area threshold (pixels^2), 0 = count-based
+    uint32_t rtDecimation;   // pixel decimation factor (1, 2, 4, 8, 16)
+    float viewportWidth;     // render target width in pixels
+    float viewportHeight;    // render target height in pixels
+    uint32_t reserved;
+};
+static_assert(sizeof(EntityLodPushConstants) == 24,
+              "EntityLodPushConstants must be 24 bytes");
+static_assert(offsetof(EntityLodPushConstants, viewportWidth) == 12,
+              "viewportWidth must be at offset 12");
 struct TlasWritePushConstants {
     uint32_t blasAddressLo;  // BLAS device address, low 32 bits
     uint32_t blasAddressHi;  // BLAS device address, high 32 bits
@@ -2070,7 +2096,8 @@ private:
 
     // Descriptor set layout shared by the graphics, background, particle, compute
     // and ray query shaders:
-    //   binding 0 = camera UBO + orbiting light (vertex + fragment shaders)
+    //   binding 0 = camera UBO + orbiting light (vertex + fragment + mesh +
+    //               compute; entity_cull.comp reads viewProj for the screen area)
     //   binding 1 = bindless combined image sampler array with kMaxTextures slots
     //               (fragment shader, runtime-sized sampler2D[], PARTIALLY_BOUND_BIT)
     //   binding 2 = particle storage buffer (compute shader writes, particle vertex
@@ -2078,9 +2105,10 @@ private:
     //   binding 3 = top-level acceleration structure for VK_KHR_ray_query (sprite.frag,
     //               entity.frag, background.frag; one TLAS per frame in flight)
     //   binding 4 = Step 9 decorative entity SSBO (entityCount_ x EntityGPU, compute + mesh)
-    //   binding 5 = Step 9 visible index list (compute writes, task + mesh read)
-    //   binding 6 = Step 9 indirect draw args (visibleCount + mesh task args; compute
-    //               writes, task reads, vkCmdDrawMeshTasksIndirectEXT consumes it)
+    //   binding 5 = Step 9 visible index list (compute writes/then reads for LOD, task + mesh read)
+    //   binding 6 = Step 9 indirect draw args (visibleCount + mesh task args + RT LOD
+    //               threshold; compute writes, task + mesh read, vkCmdDrawMeshTasksIndirectEXT
+    //               consumes it)
     //   binding 7 = Step 9 gameplay entity SSBO (6 CPU-uploaded entities, compute read)
     //   binding 8 = Step 9 GPU-written TLAS instance buffer (6 + entityCount_ instances,
     //               compute writes; TLAS build consumes it through its device address)
@@ -2098,7 +2126,8 @@ private:
         uboBinding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         uboBinding.descriptorCount = 1;
         uboBinding.stageFlags =
-            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | meshStage;
+            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT |
+            VK_SHADER_STAGE_COMPUTE_BIT | meshStage;
 
         VkDescriptorSetLayoutBinding textureBinding{};
         textureBinding.binding = 1;
@@ -2142,7 +2171,8 @@ private:
         indirectBinding.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         indirectBinding.descriptorCount = 1;
         indirectBinding.stageFlags =
-            VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_TASK_BIT_EXT;
+            VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_TASK_BIT_EXT |
+            VK_SHADER_STAGE_MESH_BIT_EXT;
 
         VkDescriptorSetLayoutBinding gameplayBinding{};
         gameplayBinding.binding = 7;
@@ -2182,13 +2212,13 @@ private:
         check(vkCreateDescriptorSetLayout(device_, &layoutInfo, nullptr,
                                           &descriptorSetLayout_),
               "vkCreateDescriptorSetLayout");
-        std::cout << "Descriptor set layout created (9 bindings: 0 camera UBO (vertex+fragment+mesh), "
+        std::cout << "Descriptor set layout created (9 bindings: 0 camera UBO (vertex+fragment+compute+mesh), "
                      "1 bindless sampler2D["
                   << kMaxTextures
                   << "] (PARTIALLY_BOUND_BIT), 2 particle SSBO (vertex+compute"
                   << (useMeshParticles_ ? "+mesh" : "")
                   << "), 3 TLAS (fragment), 4 entity SSBO (compute+mesh+fragment), 5 visible "
-                     "list (compute+task+mesh), 6 entity indirect args (compute+task), 7 gameplay "
+                     "list (compute+task+mesh), 6 entity indirect args (compute+task+mesh), 7 gameplay "
                      "entity SSBO (compute+fragment), 8 GPU-written TLAS instance buffer "
                      "(compute)).\n";
     }
@@ -2685,8 +2715,9 @@ private:
     //                    + 2 triangles, 256 vertices / 128 triangles per workgroup
     //   entity.frag   -> bindless texture + tint + RT LOD ray queries
     // No vertex buffers; per-entity data travels through SSBOs and task payload.
-    // Push constants (16 bytes): LOD params for entity.frag (rtEntityLod, rtLodThreshold,
-    // rtDecimation, frameIndex). Straight-alpha blending like the sprite pipeline.
+    // Push constants (24 bytes): LOD params + viewport size (EntityLodPushConstants)
+    // shared by entity.mesh (screen-space area) and entity.frag (LOD decision).
+    // Straight-alpha blending like the sprite pipeline.
     void createEntityPipeline() {
         const std::filesystem::path taskPath = findAsset("shaders/entity.task.spv");
         const std::filesystem::path meshPath = findAsset("shaders/entity.mesh.spv");
@@ -2769,13 +2800,14 @@ private:
         dynamicState.dynamicStateCount = 2;
         dynamicState.pDynamicStates = dynamicStates;
 
-        // Push constant for RT LOD parameters (16 bytes): visible to task, mesh, frag.
+        // Push constant for RT LOD parameters + viewport size (24 bytes): visible
+        // to task, mesh, frag.
         VkPushConstantRange pushConstantRange{};
         pushConstantRange.stageFlags = VK_SHADER_STAGE_TASK_BIT_EXT |
                                        VK_SHADER_STAGE_MESH_BIT_EXT |
                                        VK_SHADER_STAGE_FRAGMENT_BIT;
         pushConstantRange.offset = 0;
-        pushConstantRange.size = 16;  // uint32 rtEntityLod, float rtLodThreshold, uint32 rtDecimation, uint32 frameIndex
+        pushConstantRange.size = sizeof(EntityLodPushConstants);
 
         VkPipelineLayoutCreateInfo layoutInfo{};
         layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
@@ -2873,16 +2905,18 @@ private:
     }
 
     // Step 9 (GPU-driven entities + GPU-written TLAS instances): three compute
-    // pipelines sharing one layout (the shared descriptor set 0 with bindings
-    // 4..8 + 16 bytes of compute push constants):
+    // pipelines sharing one layout (the shared descriptor set 0 + compute push
+    // constants; entity_update and write_tlas_instances use 16 bytes each,
+    // entity_cull uses 32 bytes for bounds + RT LOD selection inputs):
     //   entity_update.comp        -> simulate entityCount_ decorative entities
     //   entity_cull.comp          -> 1 workgroup x 256: visible list + indirect args
+    //                                + top-K RT LOD threshold (radix select)
     //   write_tlas_instances.comp -> 6 + entityCount_ VkAccelerationStructureInstanceKHR
     void createEntityComputePipelines() {
         const VkPushConstantRange pushConstantRange{
             VK_SHADER_STAGE_COMPUTE_BIT,
             0,
-            16,  // all three push blocks are 16 bytes
+            sizeof(EntityCullPushConstants),  // largest block (32); others push their own 16
         };
         VkPipelineLayoutCreateInfo layoutInfo{};
         layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
@@ -2926,7 +2960,8 @@ private:
                   << kEntityUpdateWorkgroupSize << " invocations ("
                   << entityCount_ << " decorative entities)\n"
                   << "  entity_cull          : 1 x " << kEntityCullWorkgroupSize
-                  << " (visible list + indirect args, batch = " << kDecorativeBatchSize << ")\n"
+                  << " (visible list + indirect args + RT LOD top-K threshold, batch = "
+                  << kDecorativeBatchSize << ")\n"
                   << "  write_tlas_instances : " << tlasWriteWorkgroups_ << " x "
                   << kTlasWriteWorkgroupSize << " (" << totalTlasInstanceCount_
                   << " instances = " << kRtEntityInstanceCount << " gameplay + "
@@ -3862,10 +3897,12 @@ private:
         }
         const uint64_t frameNumber = slotFrameNumber_[slot];
         uint32_t visibleCount = 0;
+        uint32_t rtThresholdBits = 0;
         if (entityArgsStagingMapped_[slot] != nullptr) {
-            visibleCount = static_cast<const EntityDrawArgs*>(
-                               entityArgsStagingMapped_[slot])
-                               ->visibleCount;
+            const auto* args = static_cast<const EntityDrawArgs*>(
+                entityArgsStagingMapped_[slot]);
+            visibleCount = args->visibleCount;
+            rtThresholdBits = args->rtThresholdBits;
         }
         if (timestampQueryPool_ == VK_NULL_HANDLE) {
             slotFrameNumber_[slot] = 0;
@@ -3936,7 +3973,10 @@ private:
                               << visibleCount << "/" << entityCount_
                               << ", TLAS=" << totalTlasInstanceCount_ << " instances ("
                               << kRtEntityInstanceCount << " gameplay + " << entityCount_
-                              << " decorative), rt=" << rtSamples_ << " shadow ray(s)/pixel"
+                              << " decorative), RT LOD K=" << rtEntityLod_
+                              << " cpuThreshold=" << rtLodThreshold_
+                              << " px^2 gpuThreshold=" << std::bit_cast<float>(rtThresholdBits)
+                              << " px^2, rt=" << rtSamples_ << " shadow ray(s)/pixel"
                               << (reflections_ ? " + floor reflections" : "")
                               << ", FPS=" << std::setprecision(1) << fps
                               << std::defaultfloat << std::setprecision(6) << "\n";
@@ -4505,11 +4545,14 @@ private:
                   << " decorative entities), background.frag (floor, TLAS "
                   << totalTlasInstanceCount_ << " instances: " << kRtEntityInstanceCount
                   << " gameplay + " << entityCount_ << " decorative)\n"
-                     "     LOD        : max full-RT decorative = " << rtEntityLod_
+                     "     LOD        : max full-RT visible decorative = " << rtEntityLod_
                   << (rtEntityLod_ == 0 ? " (all)" : "")
                   << ", screen-area threshold = " << rtLodThreshold_
-                  << (rtLodThreshold_ > 0.0f ? " px^2" : " (count-based)")
-                  << ", decimation = " << rtDecimation_ << "x" << rtDecimation_ << "\n";
+                  << (rtLodThreshold_ > 0.0f
+                          ? " px^2 (overrides the entity count)"
+                          : " px^2 (count-based, GPU top-K radix select)")
+                  << ", decimation = " << rtDecimation_ << "x" << rtDecimation_
+                  << (rtDecimation_ > 1 ? " (non-grid pixels use dome+ambient)" : "") << "\n";
     }
 
     // Step 9: upload the 6 gameplay entities (player + 4 FSM/MLP enemies + object,
@@ -5018,12 +5061,12 @@ private:
                 };
                 std::cout << "[Step 11 CPU] frame " << framesSubmitted_
                           << ": CPU frame=" << std::fixed << std::setprecision(3)
-                          << avg(kCpuPhaseFrame) << " ms (setup=" << avg(kCpuPhaseSetup)
-                          << ", fence_wait=" << avg(kCpuPhaseFenceWait)
-                          << ", acquire=" << avg(kCpuPhaseAcquire)
+                          << avg(kCpuPhaseFrame) << " ms (work: setup=" << avg(kCpuPhaseSetup)
                           << ", record=" << avg(kCpuPhaseRecord)
                           << " [workers avg=" << (cpuWorkerWindowSumMs_ / frames)
                           << "], submit=" << avg(kCpuPhaseSubmit)
+                          << "; waits: fence_wait=" << avg(kCpuPhaseFenceWait)
+                          << ", acquire=" << avg(kCpuPhaseAcquire)
                           << ", present=" << avg(kCpuPhasePresent) << "), window "
                           << std::setprecision(1) << (frames / windowSeconds)
                           << " FPS (wall)\n"
@@ -5072,32 +5115,37 @@ private:
         const double gpuTotalAvg = gpuComputeAvg + gpuPassAvg;
 
         const double presentAvg = avgCpu(kCpuPhasePresent);
-        // CPU work outside vkQueuePresentKHR: with --no-vsync, present time is
-        // inflated whenever the swapchain queue backs up on unfinished GPU work,
-        // so the honest CPU-vs-GPU comparison uses the non-present CPU work.
-        const double cpuNonPresentAvg = std::max(cpuFrameAvg - presentAvg, 0.0);
+        const double acquireAvg = avgCpu(kCpuPhaseAcquire);
+        const double fenceWaitAvg = avgCpu(kCpuPhaseFenceWait);
+        // CPU work = phases the main thread actually executes (setup + record +
+        // submit). fence_wait (slot's previous GPU fence), acquire (blocks until a
+        // swapchain image is free: vsync pacing / present-queue back-pressure) and
+        // present (swapchain/present queue wait) are blocking waits, so they are
+        // reported separately and excluded from the CPU-vs-GPU comparison.
+        const double cpuWorkAvg = avgCpu(kCpuPhaseSetup) + avgCpu(kCpuPhaseRecord) +
+                                  avgCpu(kCpuPhaseSubmit);
+        const double cpuWaitAvg = fenceWaitAvg + acquireAvg + presentAvg;
         uint32_t topCpuPhase = kCpuPhaseSetup;
-        uint32_t topNonPresentPhase = kCpuPhaseSetup;
-        for (uint32_t phase = kCpuPhaseSetup; phase <= kCpuPhasePresent; ++phase) {
+        for (uint32_t phase = kCpuPhaseSetup + 1; phase <= kCpuPhasePresent; ++phase) {
             if (avgCpu(phase) > avgCpu(topCpuPhase)) {
                 topCpuPhase = phase;
             }
         }
-        for (uint32_t phase = kCpuPhaseSetup; phase <= kCpuPhaseSubmit; ++phase) {
-            if (avgCpu(phase) > avgCpu(topNonPresentPhase)) {
-                topNonPresentPhase = phase;
+        uint32_t topWorkPhase = kCpuPhaseSetup;
+        for (uint32_t phase : {kCpuPhaseRecord, kCpuPhaseSubmit}) {
+            if (avgCpu(phase) > avgCpu(topWorkPhase)) {
+                topWorkPhase = phase;
             }
         }
         const double wallSeconds = std::max(elapsedSeconds, 1e-9);
         const double wallFps = static_cast<double>(cpuOverallFrames_) / wallSeconds;
         std::cout << "Step 11 CPU profile summary (" << cpuOverallFrames_ << " frames):\n"
                   << "  CPU frame avg " << std::fixed << std::setprecision(3) << cpuFrameAvg
-                  << " ms = setup " << avgCpu(kCpuPhaseSetup) << " + fence_wait "
-                  << avgCpu(kCpuPhaseFenceWait) << " + acquire " << avgCpu(kCpuPhaseAcquire)
-                  << " + record " << avgCpu(kCpuPhaseRecord) << " (workers " << workerAvg
-                  << ") + submit " << avgCpu(kCpuPhaseSubmit) << " + present " << presentAvg
-                  << " ms; CPU non-present " << cpuNonPresentAvg << " ms; wall " << wallFps
-                  << " FPS.\n";
+                  << " ms = work " << cpuWorkAvg << " ms (setup " << avgCpu(kCpuPhaseSetup)
+                  << ", record " << avgCpu(kCpuPhaseRecord) << " [workers " << workerAvg
+                  << "], submit " << avgCpu(kCpuPhaseSubmit) << ") + waits " << cpuWaitAvg
+                  << " ms (fence_wait " << fenceWaitAvg << ", acquire " << acquireAvg
+                  << ", present " << presentAvg << "); wall " << wallFps << " FPS.\n";
         if (gpuSamples > 0) {
             std::cout << "  GPU total avg " << gpuTotalAvg << " ms = compute stages "
                       << gpuComputeAvg << " + render pass (max(fragment_rt, mesh_rt)) "
@@ -5109,44 +5157,48 @@ private:
         }
         const double topMs = avgCpu(topCpuPhase);
         const double topShare = cpuFrameAvg > 1e-9 ? 100.0 * topMs / cpuFrameAvg : 0.0;
-        const double topNonPresentMs = avgCpu(topNonPresentPhase);
-        const char* topNonPresentName = cpuPhaseName(topNonPresentPhase);
+        const double topWorkMs = avgCpu(topWorkPhase);
+        const char* topWorkName = cpuPhaseName(topWorkPhase);
         if (!noVsync_) {
             std::cout << "  Bottleneck: vsync-paced (present-pacing " << presentAvg
                       << " ms of the " << cpuFrameAvg << " ms frame; wall " << wallFps
-                      << " FPS); GPU total " << gpuTotalAvg << " ms vs CPU non-present "
-                      << cpuNonPresentAvg << " ms (largest non-present phase " << topNonPresentName
-                      << "=" << topNonPresentMs
+                      << " FPS); GPU total " << gpuTotalAvg << " ms vs CPU work "
+                      << cpuWorkAvg << " ms (largest work phase " << topWorkName << "="
+                      << topWorkMs << " ms; acquire " << acquireAvg
                       << " ms). Use --no-vsync to expose real CPU/GPU headroom.\n";
         } else if (gpuSamples > 0 && gpuTotalAvg > 0.0 &&
-                   cpuNonPresentAvg > gpuTotalAvg * 1.15 && cpuNonPresentAvg > 0.0) {
-            std::cout << "  Bottleneck: CPU-bound (CPU non-present " << cpuNonPresentAvg
+                   cpuWorkAvg > gpuTotalAvg * 1.15 && cpuWorkAvg > 0.0) {
+            std::cout << "  Bottleneck: CPU-bound (CPU work " << cpuWorkAvg
                       << " ms > GPU total " << gpuTotalAvg
-                      << " ms); largest non-present CPU phase " << topNonPresentName << "="
-                      << topNonPresentMs << " ms (record includes waiting for worker secondaries: "
-                      << workerAvg << " ms worker avg) + present " << presentAvg
-                      << " ms. --no-vsync headroom is limited by the CPU submission/recording path "
-                         "(record+workers, submit, acquire) and present overhead, not GPU stage time.\n";
+                      << " ms); largest CPU work phase " << topWorkName << "=" << topWorkMs
+                      << " ms (record includes waiting for worker secondaries: " << workerAvg
+                      << " ms worker avg); acquire wait " << acquireAvg << " ms + present "
+                      << presentAvg << " ms are blocking waits (swapchain image / present queue), "
+                         "not CPU work. --no-vsync headroom is limited by the CPU "
+                         "setup/record/submit path, not GPU stage time.\n";
         } else if (gpuSamples > 0 && gpuTotalAvg > 0.0 &&
-                   gpuTotalAvg > cpuNonPresentAvg * 1.15) {
+                   gpuTotalAvg > cpuWorkAvg * 1.15) {
             std::cout << "  Bottleneck: GPU-bound (GPU total " << gpuTotalAvg
-                      << " ms > CPU non-present " << cpuNonPresentAvg
-                      << " ms); vkQueuePresentKHR " << presentAvg
-                      << " ms is mostly swapchain back-pressure waiting for the GPU; largest "
-                         "non-present CPU phase "
-                      << topNonPresentName << "=" << topNonPresentMs
+                      << " ms > CPU work " << cpuWorkAvg
+                      << " ms); vkQueuePresentKHR " << presentAvg << " ms + acquire "
+                      << acquireAvg
+                      << " ms are mostly swapchain back-pressure waiting for the GPU; largest "
+                         "CPU work phase "
+                      << topWorkName << "=" << topWorkMs
                       << " ms. --no-vsync headroom is limited by the GPU render pass (fragment "
                          "RT shadow/reflection rays + mesh), not CPU submission.\n";
         } else {
             std::cout << "  Bottleneck: balanced (GPU total " << gpuTotalAvg
-                      << " ms vs CPU non-present " << cpuNonPresentAvg
-                      << " ms within 15%); CPU frame " << cpuFrameAvg << " ms = non-present work + "
-                      << presentAvg << " ms present; largest CPU phase " << cpuPhaseName(topCpuPhase)
-                      << "=" << topMs << " ms (" << std::setprecision(1) << topShare
-                      << "% of CPU frame), largest non-present phase " << topNonPresentName << "="
-                      << topNonPresentMs
+                      << " ms vs CPU work " << cpuWorkAvg
+                      << " ms within 15%); CPU frame " << cpuFrameAvg << " ms = work + waits ("
+                      << acquireAvg << " ms acquire, " << presentAvg << " ms present, "
+                      << fenceWaitAvg << " ms fence_wait); largest CPU phase "
+                      << cpuPhaseName(topCpuPhase) << "=" << topMs << " ms ("
+                      << std::setprecision(1) << topShare
+                      << "% of CPU frame), largest CPU work phase " << topWorkName << "="
+                      << topWorkMs
                       << " ms. --no-vsync headroom is shared by the GPU render pass and the CPU "
-                         "record/present path.\n";
+                         "work/present path.\n";
         }
         std::cout << std::defaultfloat << std::setprecision(6);
     }
@@ -5882,14 +5934,15 @@ private:
             // render pass starts. entity.task culls empty batches defensively and
             // emits 1 mesh workgroup per 64-entity batch; entity.mesh expands each
             // entity into a textured, tinted quad (4 vertices + 2 triangles).
-            // Push RT LOD constants for entity.frag (and mesh for screen-space area).
-            struct EntityLodPush {
-                uint32_t rtEntityLod;
-                float rtLodThreshold;
-                uint32_t rtDecimation;
-                uint32_t frameIndex;
-            };
-            EntityLodPush lodPush{rtEntityLod_, rtLodThreshold_, rtDecimation_, frameIndex};
+            // Push RT LOD constants + viewport size for entity.mesh (screen-space
+            // area in pixels^2) and entity.frag (LOD decision).
+            EntityLodPushConstants lodPush{};
+            lodPush.rtEntityLod = rtEntityLod_;
+            lodPush.rtLodThreshold = rtLodThreshold_;
+            lodPush.rtDecimation = rtDecimation_;
+            lodPush.viewportWidth = static_cast<float>(swapchainExtent_.width);
+            lodPush.viewportHeight = static_cast<float>(swapchainExtent_.height);
+            lodPush.reserved = 0;
             vkCmdPushConstants(commandBuffer, entityPipelineLayout_,
                                VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT | VK_SHADER_STAGE_FRAGMENT_BIT,
                                0, sizeof(lodPush), &lodPush);
@@ -6088,10 +6141,17 @@ private:
 
         // ---- Compute pass 3 (step 9): cull visible entities + write indirect args -
         // entity_cull.comp: 1 workgroup of 256 loops over all entityCount_ entities, appends
-        // visible indices through a shared-memory atomic, then writes
-        // {ceil(visible/64), 1, 1} to args[0..11] and visibleCount to args[12].
+        // visible indices through a shared-memory atomic, writes
+        // {ceil(visible/64), 1, 1} to args[0..11] and visibleCount to args[12], and
+        // (Step 12) radix-selects the K-th largest visible screen-space area (pixels^2)
+        // when rtLodThreshold == 0 and rtEntityLod K > 0, storing its float bits at
+        // args[16] for entity.mesh/entity.frag.
         EntityCullPushConstants cullPush{};
         cullPush.bounds = {bounds.halfWidth, bounds.halfHeight, 0.0f, 0.0f};
+        cullPush.rtEntityLod = rtEntityLod_;
+        cullPush.viewportWidth = swapchainExtent_.width;
+        cullPush.viewportHeight = swapchainExtent_.height;
+        std::memcpy(&cullPush.rtLodThresholdBits, &rtLodThreshold_, sizeof(uint32_t));
         writeStageTimestamp(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, kStageEntityCull, false);
         vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE,
                           entityCullPipeline_);
@@ -6106,19 +6166,15 @@ private:
         // RAW/WAR: cull writes visible list + args -> task/mesh shaders read them and
         // vkCmdDrawMeshTasksIndirectEXT reads args at the DRAW_INDIRECT stage; the
         // args buffer is also copied to the host-coherent staging buffer for logging.
-        VkMemoryBarrier afterCullBarrier{};
-        afterCullBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-        afterCullBarrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-        afterCullBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT |
-                                         VK_ACCESS_INDIRECT_COMMAND_READ_BIT |
-                                         VK_ACCESS_TRANSFER_READ_BIT;
         // Step 14: synchronization2
         VkMemoryBarrier2 afterCullBarrier2{};
         afterCullBarrier2.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
         afterCullBarrier2.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
         afterCullBarrier2.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-        afterCullBarrier2.srcAccessMask = afterCullBarrier.srcAccessMask;
-        afterCullBarrier2.dstAccessMask = afterCullBarrier.dstAccessMask;
+        afterCullBarrier2.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        afterCullBarrier2.dstAccessMask = VK_ACCESS_SHADER_READ_BIT |
+                                          VK_ACCESS_INDIRECT_COMMAND_READ_BIT |
+                                          VK_ACCESS_TRANSFER_READ_BIT;
         cmdPipelineBarrier2(commandBuffer, afterCullBarrier2);
 
         VkBufferCopy visibleCountCopy{};
@@ -6668,7 +6724,11 @@ private:
             // the freshly updated game state before recording this frame.
             pollMlpResult();
             updateGame(dt);
-            submitMlpDecisionIfDue(dt);
+            // Step 16: once the game is Won/Lost gameplay is frozen; stop launching
+            // new MLP decision batches so the summary reflects only active play.
+            if (gameState_ == game::GameState::Playing) {
+                submitMlpDecisionIfDue(dt);
+            }
 
             // Step 11 CPU profiling: setup covers poll/game/MLP + the slot prep
             // inside render(); render() fills fence_wait/acquire/record/submit/present.
@@ -7627,7 +7687,12 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         const std::string argument = argv[i];
         if (argument == "--frames" && i + 1 < argc) {
-            maxFrames = std::atoi(argv[++i]);
+            uint32_t value = 0;
+            if (!parseUnsigned(argv[++i], value) || value > 1000000000u) {
+                std::cerr << "--frames expects a non-negative integer (0 = run until window closes)\n";
+                return EXIT_FAILURE;
+            }
+            maxFrames = static_cast<int>(value);
         } else if (argument == "--fsm") {
             mlpEnabled = false;
         } else if (argument == "--legacy-particles") {
@@ -7679,7 +7744,8 @@ int main(int argc, char** argv) {
             char* end = nullptr;
             errno = 0;
             float value = std::strtof(argv[++i], &end);
-            if (errno != 0 || end == argv[i] || *end != '\0' || value < 0.0f) {
+            if (errno != 0 || end == argv[i] || *end != '\0' || !std::isfinite(value) ||
+                value < 0.0f) {
                 std::cerr << "--rt-lod-threshold expects a non-negative float (screen-space pixels^2)\n";
                 return EXIT_FAILURE;
             }
@@ -7712,7 +7778,8 @@ int main(int argc, char** argv) {
             char* end = nullptr;
             errno = 0;
             float value = std::strtof(argv[++i], &end);
-            if (errno != 0 || end == argv[i] || *end != '\0' || value < 0.0f || value > 5.0f) {
+            if (errno != 0 || end == argv[i] || *end != '\0' || !std::isfinite(value) ||
+                value < 0.0f || value > 5.0f) {
                 std::cerr << "--invuln-time expects 0..5 seconds\n";
                 return EXIT_FAILURE;
             }
@@ -7721,7 +7788,8 @@ int main(int argc, char** argv) {
             char* end = nullptr;
             errno = 0;
             float value = std::strtof(argv[++i], &end);
-            if (errno != 0 || end == argv[i] || *end != '\0' || value < 0.0f || value > 10.0f) {
+            if (errno != 0 || end == argv[i] || *end != '\0' || !std::isfinite(value) ||
+                value < 0.0f || value > 10.0f) {
                 std::cerr << "--respawn-time expects 0..10 seconds\n";
                 return EXIT_FAILURE;
             }
@@ -7730,7 +7798,8 @@ int main(int argc, char** argv) {
             char* end = nullptr;
             errno = 0;
             float value = std::strtof(argv[++i], &end);
-            if (errno != 0 || end == argv[i] || *end != '\0' || value < 0.05f || value > 2.0f) {
+            if (errno != 0 || end == argv[i] || *end != '\0' || !std::isfinite(value) ||
+                value < 0.05f || value > 2.0f) {
                 std::cerr << "--fire-cooldown expects 0.05..2.0 seconds\n";
                 return EXIT_FAILURE;
             }
@@ -7739,7 +7808,8 @@ int main(int argc, char** argv) {
             char* end = nullptr;
             errno = 0;
             float value = std::strtof(argv[++i], &end);
-            if (errno != 0 || end == argv[i] || *end != '\0' || value < 0.5f || value > 20.0f) {
+            if (errno != 0 || end == argv[i] || *end != '\0' || !std::isfinite(value) ||
+                value < 0.5f || value > 20.0f) {
                 std::cerr << "--bullet-speed expects 0.5..20.0 units/s\n";
                 return EXIT_FAILURE;
             }
@@ -7748,7 +7818,8 @@ int main(int argc, char** argv) {
             char* end = nullptr;
             errno = 0;
             float value = std::strtof(argv[++i], &end);
-            if (errno != 0 || end == argv[i] || *end != '\0' || value < 0.1f || value > 10.0f) {
+            if (errno != 0 || end == argv[i] || *end != '\0' || !std::isfinite(value) ||
+                value < 0.1f || value > 10.0f) {
                 std::cerr << "--bullet-life expects 0.1..10.0 seconds\n";
                 return EXIT_FAILURE;
             }
@@ -7757,7 +7828,8 @@ int main(int argc, char** argv) {
             char* end = nullptr;
             errno = 0;
             float value = std::strtof(argv[++i], &end);
-            if (errno != 0 || end == argv[i] || *end != '\0' || value < 1.0f || value > 300.0f) {
+            if (errno != 0 || end == argv[i] || *end != '\0' || !std::isfinite(value) ||
+                value < 1.0f || value > 300.0f) {
                 std::cerr << "--survive-time expects 1..300 seconds\n";
                 return EXIT_FAILURE;
             }
@@ -7797,9 +7869,12 @@ int main(int argc, char** argv) {
                          "  --reflection-decimation N  floor reflection decimation: 1 (default), 2 (checkerboard), 4 (block)\n"
                          "  --entity-count K     decorative GPU entities (multiple of 64, default 4096)\n"
                          "  --particle-count P   particles (multiple of 64, default 16384)\n"
-                         "  --rt-entity-lod K    max decorative entities with full RT (0 = all, default 512)\n"
-                         "  --rt-lod-threshold F screen-space area threshold (pixels^2, 0 = count-based)\n"
-                         "  --rt-decimation N    pixel decimation for decorative (1,2,4,8,16; default 1)\n"
+                         "  --rt-entity-lod K    max visible decorative entities with full RT, top-K by\n"
+                         "                       screen-space area via GPU radix select (0 = all, default 512)\n"
+                         "  --rt-lod-threshold F CPU screen-space area threshold (pixels^2, default 0 = use\n"
+                         "                       count-based top-K; > 0 overrides the count)\n"
+                         "  --rt-decimation N    decorative RT pixel decimation: only pixels with x%N==0 and\n"
+                         "                       y%N==0 trace rays, the rest use dome+ambient (1,2,4,8,16; default 1)\n"
                          "  --player-hp N        player HP (1..10, default 3)\n"
                          "  --enemy-hp N         enemy HP (1..10, default 3)\n"
                          "  --invuln-time S      invulnerability after a hit (0..5 s, default 1)\n"

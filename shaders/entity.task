@@ -17,7 +17,7 @@ struct EntityDrawArgs {
     uint groupCountY;
     uint groupCountZ;
     uint visibleCount;
-    uint pad0;
+    uint rtThresholdBits;  // offset 16: RT LOD screen-area threshold (float bits, px^2)
     uint pad1;
     uint pad2;
     uint pad3;
