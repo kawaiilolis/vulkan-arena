@@ -84,15 +84,23 @@ public:
     bool allocate(const VkMemoryRequirements& reqs, SubAllocation& out) {
         if (device_ == VK_NULL_HANDLE) return false;
 
-        // Try existing blocks first (bump pointer or free-list).
+        // Try existing blocks first (bump pointer or free-list). Only reuse a block
+        // whose memory type is allowed by this request's memoryTypeBits.
         for (uint32_t i = 0; i < blocks_.size(); ++i) {
             SuballocBlock& b = blocks_[i];
+            if ((reqs.memoryTypeBits & (1u << b.memoryTypeIndex)) == 0) continue;
             if (tryFit(b, reqs, out, i)) return true;
         }
 
-        // Create a new block (try 256 MiB, then 128 MiB fallback).
-        if (createBlock(reqs.memoryTypeBits, blockSize_) ||
-            (blockSizeFallback_ > 0 && createBlock(reqs.memoryTypeBits, blockSizeFallback_))) {
+        // Create a new block (try 256 MiB, then 128 MiB fallback). Never allocate
+        // a block smaller than the request: tryFit() at offset 0 would fail and
+        // leave an unused block behind.
+        if (reqs.size <= blockSize_ && createBlock(reqs.memoryTypeBits, blockSize_)) {
+            SuballocBlock& b = blocks_.back();
+            return tryFit(b, reqs, out, static_cast<uint32_t>(blocks_.size() - 1));
+        }
+        if (blockSizeFallback_ > 0 && reqs.size <= blockSizeFallback_ &&
+            createBlock(reqs.memoryTypeBits, blockSizeFallback_)) {
             SuballocBlock& b = blocks_.back();
             return tryFit(b, reqs, out, static_cast<uint32_t>(blocks_.size() - 1));
         }

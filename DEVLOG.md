@@ -469,7 +469,8 @@ Created 3 image views.
 ```
 
 Khi resize cửa sổ, `recreateSwapchain()` destroy swapchain cũ, tạo lại swapchain + image
-views + render pass + pipeline + framebuffers + render-finished semaphores.
+views + 4 pipeline đồ họa (dynamic rendering, không còn render pass/framebuffers từ Step 14)
++ render-finished semaphores.
 
 ### Bước 7 — Render pass + framebuffer
 
@@ -609,11 +610,21 @@ Chi tiết xem **Mở rộng 4**.
   present chưa xong — đây là pattern đúng chuẩn, không phải per-frame).
 - `inFlightFences_`: 1 cho mỗi frame-in-flight, khởi tạo signaled.
 - Chỉ reset fence **sau khi** acquire thành công; nếu `VK_ERROR_OUT_OF_DATE_KHR` thì recreate
-  và return, không reset.
+  và return, không reset. Acquire trả `VK_SUBOPTIMAL_KHR` vẫn render + present frame đó rồi
+  recreate ở cuối frame.
 - `vkDeviceWaitIdle` trước khi recreate/cleanup.
+- Callback resize của GLFW chỉ bật cờ khi kích thước khác `swapchainExtent_` hiện tại (tránh
+  recreate 2 lần cho cùng một lần đổi kích thước khi acquire/present đã báo SUBOPTIMAL trước
+  khi callback được dispatch); `recreateSwapchain()` xoá cờ sau khi đọc kích thước mới.
+- Frame-in-flight: mỗi slot có UBO/gameplay SSBO/TLAS/timestamp/descriptor riêng; barrier WAR
+  đầu command buffer (`entityWarBarrier`, `particleWarBarrier`) đợi các consumer của frame
+  trước trên cùng queue trước khi compute/transfer ghi đè buffer dùng chung (entity, particle,
+  args); fence của slot được chờ trước khi acquire và ghi lại slot đó.
 
 Validation layer bật ở debug build (`VK_LAYER_KHRONOS_validation` + `VK_EXT_debug_utils`).
 Lần chạy thử 120 frame, test resize và test phím đều không có message WARNING/ERROR nào.
+Kiểm tra lại 2026-12-31 (xem bảng "Kiểm chứng bản sửa" ở Mở rộng 15): 0 VUID và 0 lỗi
+`VK_LAYER_VALIDATE_SYNC` qua resize/minimize nhanh và chạy 2 frame-in-flight tải nặng.
 
 ---
 
@@ -2601,6 +2612,12 @@ vec3 domeAmbientShade(...) {
 | Win test `--frames 600 --no-vsync --no-audio --verbose --survive-time 1` | `[Game] WON - Survived 1 seconds!` đúng 1 lần; MLP summary 10 dispatch / 40 decision (4/batch), không submit MLP sau khi thắng; exit 0, 0 validation |
 | Cờ sai: `--frames -1/abc/1.5/1000000001`, `--frames` thiếu giá trị, `--rt-lod-threshold nan/inf/-1`, `--survive-time nan`, `--invuln-time nan`, `--bullet-speed inf` | tất cả exit 1 kèm thông báo lỗi; `--help` exit 0 |
 | Idle 3600 frame (`--frames 3600 --no-vsync --no-audio --verbose --entity-count 64 --particle-count 64`) | không có `[Combat]`/`LOST`: enemy chỉ Idle/Patrol (192 decision, agreement FSM 190/192); khoảng cách nhỏ nhất tới player ~1.057–1.074 > `detectRadius = 1.0` |
+| Resize 6 kích thước (`--frames 900 --no-vsync --no-audio --verbose`, 900x600 → 1000x650 → 700x500 → 1400x860 → 640x480 → 1280x720) | exit 0, đúng 6 lần `Swapchain recreated` (trước sửa 11 lần: mỗi resize sau lần đầu bị recreate 2 lần cùng kích thước), 0 VUID, 0 lỗi `VK_LAYER_VALIDATE_SYNC=1` |
+| Resize nhanh 1200 frame (9 thao tác, 7 kích thước phân biệt, 3 lần lặp lại 1000x640) | exit 0, đúng 7 recreate, 0 VUID/SYNC |
+| Minimize → restore → resize (`--frames 700`) | exit 0, không treo (vòng chờ framebuffer khác 0 chạy tiếp sau restore), 3 recreate cho 3 lần đổi kích thước thực, 0 VUID/SYNC |
+| Resize với combo `--fsm --legacy-particles --reflections --rt-samples 8 --reflection-decimation 4 --descriptor-buffer --tlas-rebuild` (`--frames 600`, 4 kích thước) | exit 0, đúng 4 recreate, 0 VUID/SYNC |
+| Tải nặng 2 frame-in-flight `--frames 240 --entity-count 16384 --particle-count 16384 --rt-samples 4 --reflections --reflection-decimation 2 --descriptor-buffer --no-vsync --no-audio --verbose` | exit 0, 0 VUID/SYNC, visible=16384, TLAS=16390, `gpuThreshold=538.022` |
+| `SubAllocator` test ngoài repo (harness MSYS2 g++, không thêm file vào repo) | 63/63 checks: bump + alignment, free exact, alignment padding trong free range, coalesce chồng/kề, first-fit nhiều range, multi-block, bỏ qua block sai `memoryTypeBits`; runtime `main.cpp` vẫn `individual frees 0 B` |
 
 ---
 
@@ -2615,7 +2632,7 @@ Bước này thêm **block sub-allocator** (header-only `src/sub_allocator.h`) v
 - **API** (`src/sub_allocator.h`): `SubAllocator::init(device, physicalDevice)`, `SubAllocator::allocate(const VkMemoryRequirements& reqs, SubAllocation& out)` (trả `{memory, offset, blockIndex}`), `SubAllocator::free(offset, size, blockIndex)`, `SubAllocator::destroy()`.
 - **Tích hợp**: `createBuffer()` dùng sub-allocator cho pure device-local buffer (không `HOST_VISIBLE`); fallback `vkAllocateMemory` cho buffer khác.
 - **Leak check**: `destroy()` log tổng allocated / individual frees / remaining freed with blocks để đối chiếu.
-- **Lưu ý (2026-12-31)**: trong luồng chạy hiện tại mọi buffer device-local được giữ tới `cleanup()` nên `main.cpp` chưa gọi `free()` lần nào (log `individual frees 0 B`); free-list/coalesce trong header đã có code nhưng chưa được kích hoạt thực tế — chỉ chạy khi có buffer giải phóng giữa chừng.
+- **Lưu ý (2026-12-31)**: trong luồng chạy hiện tại mọi buffer device-local được giữ tới `cleanup()` nên `main.cpp` chưa gọi `free()` lần nào (log `individual frees 0 B`). Nhánh free-list/coalesce đã được kiểm tra trực tiếp bằng harness ngoài repo (63/63 checks: cấp phát, tái dùng range trống, căn chỉnh, gộp range, nhiều block, lọc `memoryTypeBits`); khi soát đã sửa thêm 2 lỗi tiềm ẩn trong `allocate()`: không tái dùng block có `memoryTypeIndex` không nằm trong `memoryTypeBits` của request, và không tạo block mới nếu kích thước request vượt quá kích thước block (tránh để lại block rỗng).
 
 #### 2. VK_EXT_memory_budget
 - Probe lúc `initVulkan()` sau `vkCreateDevice`; nếu extension có thì `g_memBudgetAvailable = true`.

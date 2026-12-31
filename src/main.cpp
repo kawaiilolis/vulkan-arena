@@ -1198,9 +1198,16 @@ private:
         glfwSetFramebufferSizeCallback(window_, framebufferResizeCallback);
     }
 
-    static void framebufferResizeCallback(GLFWwindow* window, int /*width*/, int /*height*/) {
+    static void framebufferResizeCallback(GLFWwindow* window, int width, int height) {
         auto* app = static_cast<VulkanApp*>(glfwGetWindowUserPointer(window));
-        if (app != nullptr) {
+        if (app == nullptr) {
+            return;
+        }
+        // If the swapchain was already recreated for this size (the acquire/present
+        // SUBOPTIMAL path can notice the resize before GLFW dispatches the callback),
+        // this callback is stale: marking the flag would recreate a second time.
+        if (width != static_cast<int>(app->swapchainExtent_.width) ||
+            height != static_cast<int>(app->swapchainExtent_.height)) {
             app->framebufferResized_ = true;
         }
     }
@@ -6478,6 +6485,9 @@ private:
         if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
             check(result, "vkAcquireNextImageKHR");
         }
+        // SUBOPTIMAL at acquire still hands back a presentable image; present it
+        // first, then recreate at the end of the frame (even if present succeeds).
+        const bool acquireSuboptimal = (result == VK_SUBOPTIMAL_KHR);
 
         check(vkResetFences(device_, 1, &inFlightFences_[currentFrame_]),
               "vkResetFences");
@@ -6549,6 +6559,7 @@ private:
 
         const bool recreate = result == VK_ERROR_OUT_OF_DATE_KHR ||
                               result == VK_SUBOPTIMAL_KHR ||
+                              acquireSuboptimal ||
                               framebufferResized_;
         framebufferResized_ = false;
 
@@ -6570,6 +6581,10 @@ private:
             glfwWaitEvents();
             glfwGetFramebufferSize(window_, &width, &height);
         }
+        // Consume the resize flag here: an acquire returning OUT_OF_DATE enters this
+        // function while framebufferResized_ is still set, and leaving it set made the
+        // next present recreate the swapchain a second time at the same size.
+        framebufferResized_ = false;
 
         check(vkDeviceWaitIdle(device_), "vkDeviceWaitIdle");
 
